@@ -36,7 +36,7 @@ if not TOKEN:
 
 # ───── 設定 ──────────────────────────────────────────────────────────────────
 START_DATE = "2019-01-01"
-END_DATE   = "2024-12-31"
+END_DATE   = "2026-12-31"
 CACHE_DIR  = "finmind_cache"
 SLEEP_SEC  = 6.2          # 每次請求後等待（600次/1hr = 1次/6s，留 0.2s 緩衝）
 API_URL    = "https://api.finmindtrade.com/api/v4/data"
