@@ -111,6 +111,9 @@ CHART_COLORS = [
 # ─── Plotly 圖表 ──────────────────────────────────────────────────────────────
 
 # NAV 折線圖
+nav_min = min(navs) * 0.99 if navs else 0
+nav_max = max(navs) * 1.01 if navs else 1000000
+
 fig_line = go.Figure()
 fig_line.add_trace(go.Scatter(
     x=dates, y=navs, mode="lines",
@@ -122,14 +125,14 @@ fig_line.update_layout(
     margin=dict(l=50, r=20, t=20, b=40),
     plot_bgcolor=TV_PANEL, paper_bgcolor=TV_PANEL,
     font=dict(color=TV_TEXT),
-    xaxis=dict(showgrid=True, gridcolor=TV_GRID, tickcolor=TV_MUTED),
+    xaxis=dict(showgrid=True, gridcolor=TV_GRID, tickcolor=TV_MUTED, fixedrange=False),
     yaxis=dict(showgrid=True, gridcolor=TV_GRID, tickformat=",.0f",
-               side="right", tickcolor=TV_MUTED),
+               side="right", tickcolor=TV_MUTED, range=[nav_min, nav_max], fixedrange=False),
     hovermode="x unified"
 )
 html_line = fig_line.to_html(
     include_plotlyjs="cdn", full_html=False,
-    config={"displayModeBar": False}
+    config={"displayModeBar": True, "scrollZoom": True}
 )
 
 # 圓餅圖（donut）— 專業配色
