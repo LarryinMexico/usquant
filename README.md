@@ -238,3 +238,21 @@ python3 -m pytest tests/ -v
 | `08_Turnover_Cost_Analysis.ipynb` | 換倉率與摩擦成本分析 (建立 Inertia 留校察看機制把摩擦成本從 40% 壓下來) |
 | `09_Trailing_Stop_Loss_Analysis.ipynb` | 移動停損測試 (發現台股強勢股洗盤不適合個股停損) |
 | `10_Fundamental_Alpha_Ensemble.ipynb` | 基本面價值濾網測試 (實證：PE、PB 濾網會錯殺強勢動能股，應避免使用) |
+
+---
+
+## ⚠️ 免責聲明 (Disclaimer)
+
+本專案為**個人學術研究與技術展示用途**，所有回測結果、選股訊號、績效數字均基於歷史資料模擬，**不構成任何形式的投資建議、要約或推薦**。
+
+- **過去的回測績效不代表未來的實際交易盈虧。**
+- 量化策略在市場結構改變、流動性不足、或因子失效時，可能產生重大虧損。
+- 使用本系統進行任何形式的實際交易前，請充分了解相關金融風險，並自行承擔所有交易損益責任。
+- 本專案作者不對任何使用本程式碼所造成的財務損失負責。
+
+> **This project is for educational and research purposes only. It does not constitute investment advice. Past backtested performance does not guarantee future results. Trade at your own risk.**
+
+## 📄 License
+
+本專案採用 [MIT License](LICENSE) 授權。你可以自由使用、修改與分發，但請保留原始授權聲明。
+
