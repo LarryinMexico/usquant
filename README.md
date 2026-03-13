@@ -102,9 +102,9 @@ AI (LightGBM模型) 透過學習過去 48 個月的歷史，會預測出這 1800
 
 **重要說明**：過去版本 CAGR 顯示 +17.22% 是因為手續費低估（`FEE/3` 的計算錯誤）+ Benchmark 未還原分割（顯示 0.29% 假值）+ 因子選擇 Lookahead Bias。Phase 1~3 修正與優化後，採用 `TOP_K=40`、`keep_top_k=80` (Turnover Inertia)、`WEIGHT_TEMP=5.0` (Equal-Weighting) 大幅降低換倉摩擦成本與集中風險，使 Max DD 降至 -28.30%，CAGR 回升至 9.25%。真實反映了扣除高昂手續費與滑價後的實盤預期數字。
 
-## Live Dashboard（github actions自動更新）
+## Live Dashboard（自動更新）
 
-https://larryinmexico.github.io/tw_quant_test/
+https://tw-quant-test.vercel.app/
 
 每日盤後（台灣時間 15:30 後約 5～30 分鐘）自動更新
 
