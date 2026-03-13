@@ -1,3 +1,4 @@
+## 概要
 
 資料來源：FinMind、yfinance
 回測：vectorbt
@@ -131,7 +132,7 @@ python3 reports/generate_report.py
 
 ## 關鍵設計決策
 
-### 為何使用 Fold-Internal IC 分析（Phase 2）
+### 為何使用 Fold-Internal IC 分析
 原先在全部 2020~2026 資料上計算 ICIR 再選因子，等同讓因子選擇「看到了未來」（Lookahead Bias）。
 修正後，每次 Walk-Forward retrain 時只在該 fold 的訓練資料內計算 ICIR，以真正的 OOS 方式選因子。
 
@@ -165,7 +166,7 @@ python3 reports/generate_report.py
 這套系統透過 `live_trade.py` 搭配 GitHub Actions 每日自動運作，你**不需要**每天盯盤，但建議保持以下日常與每月的健康監控：
 
 1. **每日例行檢查 (Daily Health Check)**：
-   - **LINE 通知**：每天收盤後確認機器人有傳送「台股量化選股系統...」的自動通知，確認 GitHub Actions 有無掛掉。
+   - **LINE 通知**
    - **保證金/餘額水位**：在下週一或換大倉的前幾天，確認你的實體證券戶內「有足夠的現金交割金」。儀表板 `portfolio.json` 的餘額跟你實體帳戶應該要一致。
 2. **每月檢視 (Monthly Review)**：
    - **檢視換倉摩擦**：查看儀表板上的換倉清單，觀察 AI 這個月換了幾檔股票。因為我們有 `keep_top_k=80` (留校察看)，多數舊成分股應該會被保留。
@@ -239,19 +240,3 @@ python3 -m pytest tests/ -v
 | `10_Fundamental_Alpha_Ensemble.ipynb` | 基本面價值濾網測試 (實證：PE、PB 濾網會錯殺強勢動能股，應避免使用) |
 
 ---
-
-## ⚠️ 免責聲明 (Disclaimer)
-
-本專案為**個人學術研究與技術展示用途**，所有回測結果、選股訊號、績效數字均基於歷史資料模擬，**不構成任何形式的投資建議、要約或推薦**。
-
-- **過去的回測績效不代表未來的實際交易盈虧。**
-- 量化策略在市場結構改變、流動性不足、或因子失效時，可能產生重大虧損。
-- 使用本系統進行任何形式的實際交易前，請充分了解相關金融風險，並自行承擔所有交易損益責任。
-- 本專案作者不對任何使用本程式碼所造成的財務損失負責。
-
-> **This project is for educational and research purposes only. It does not constitute investment advice. Past backtested performance does not guarantee future results. Trade at your own risk.**
-
-## 📄 License
-
-本專案採用 [MIT License](LICENSE) 授權。你可以自由使用、修改與分發，但請保留原始授權聲明。
-
