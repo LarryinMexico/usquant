@@ -41,15 +41,3 @@ jobs:
           git add portfolio.json frontend/index.html
           git commit -m "chore auto-update portfolio and data" || echo "No changes to commit"
           git push
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v3
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: './frontend'
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
