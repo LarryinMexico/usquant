@@ -82,7 +82,7 @@ AI (LightGBM模型) 透過學習過去 48 個月的歷史，會預測出這 1800
 - `reports/generate_report.py` 生成 14 張圖表的 Plotly Dashboard
 
 ### 3 實盤紙上交易
-- `live_trade.py` 每日盤後（台灣時間約 15:30）自動：
+- `live_trade.py` 每日盤後（台灣時間約 14:00）自動：
   - 從 yfinance + FinMind 抓取最新收盤價，計算未實現損益
   - 月底自動換倉，計算並記錄真實**實現損益**（基於 cost_basis 成本基礎）
   - 推播 LINE 通知 + 更新 GitHub Pages Dashboard
@@ -106,7 +106,7 @@ AI (LightGBM模型) 透過學習過去 48 個月的歷史，會預測出這 1800
 
 https://tw-quant-test.vercel.app/
 
-每日盤後（台灣時間 15:30 後約 5～30 分鐘）自動更新
+每日盤後（台灣時間 14:00 後約 5～30 分鐘）自動更新
 
 ## 在本地端手動更新
 
@@ -124,7 +124,7 @@ python3 reports/generate_report.py
 
 ## 雲端全自動化設計
 
-透過 GitHub Actions（UTC 07:30 = 台灣 15:30，週一到週五），每日盤後自動：
+透過 GitHub Actions（UTC 06:00 = 台灣 14:00，週一到週五），每日盤後自動：
 1. 執行 `live_trade.py` 計算損益、更新資料
 2. 生成最新 Dashboard HTML
 3. Push 更新至 GitHub，觸發 Vercel 部署
