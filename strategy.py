@@ -35,7 +35,7 @@ STEP_MONTHS    = 3        # retrain every N months
 TEST_START     = pd.Timestamp("2019-01-01")  # FIX1: 延長回測期（原 2022-01-01）
 TOP_K          = 40       # optimized portfolio size from Sweep
 WEIGHT_TEMP    = 5.0      # softmax temperature (equal weight to cut turnover)
-FEE            = 1.425 / 1000   # 0.1425% 單邊手續費（vectorbt fees 參數為單邊）
+FEE            = (1.425 * 2 + 3) / 1000 / 2   # 0.2925% 單邊對稱手續費 (買0.1425% + 賣0.1425% + 交易稅0.3%)
 TAX            = 3 / 1000
 # STOP_LOSS 已移除（從未實作停損機制）
 INIT_CASH      = 1_000_000
@@ -166,28 +166,12 @@ def calc_rsi(price_df, period=14):
 rsi_14 = calc_rsi(close)
 
 # ── ATR (Average True Range) — volatility / risk factor  NEW ─────────────────
-def calc_atr(high, low, close_p, period=14):
-    tr = pd.DataFrame({
-        "hl": high - low,
-        "hc": (high - close_p.shift(1)).abs(),
-        "lc": (low  - close_p.shift(1)).abs(),
-    }).max(axis=1, skipna=False)
-    # align across stocks
-    tr_wide = high.copy() * np.nan
-    # build stock-by-stock – but since we have wide DataFrames, compute direct
-    hl  = (high_wide - low_wide).abs()
-    hc  = (high_wide - close.shift(1)).abs()
-    lc  = (low_wide  - close.shift(1)).abs()
-    tr_w = pd.concat([hl, hc, lc]).groupby(level=0).max()
-    atr  = tr_w.rolling(period).mean()
-    return atr
-
-atr_14 = (high_wide - low_wide).abs()
-for col in ["hc", "lc"]:
-    pass
-# Simplified ATR (no shift needed for wide)
+# True Range = max(H-L, |H-PrevC|, |L-PrevC|)，三項取最大才能捕捉跳空缺口
 hl = (high_wide - low_wide).abs()
-atr_14 = hl.rolling(14).mean()
+hc = (high_wide - close.shift(1)).abs()
+lc = (low_wide  - close.shift(1)).abs()
+tr_wide = pd.concat([hl, hc, lc]).groupby(level=0).max()
+atr_14  = tr_wide.rolling(14).mean()
 atr_rel = (atr_14 / close.replace(0, np.nan))   # ATR / price = relative vol  NEW
 
 # ── Volume / Turnover factors ─────────────────────────────────────────────────
@@ -311,6 +295,8 @@ LGBM_PARAMS = dict(
     random_state=42,
     n_jobs=-1,
     verbose=-1,
+    objective="lambdarank",
+    metric="ndcg",
 )
 
 test_dates = [d for d in all_dates if d >= TEST_START]
@@ -344,8 +330,6 @@ for d in tqdm(test_dates, desc="  Walk-Forward"):
             ics_f = []
             for dt in train_dates:
                 try:
-                    xf = X_tr.loc[dt, factor].dropna() if (dt, factor) in X_tr.columns or True else pd.Series()
-                    # 當 X_tr 是寬表，用 xs 取得特定日期
                     xf = X_tr.xs(dt, level=0)[factor].dropna()
                     yf = y_tr.xs(dt, level=0).reindex(xf.index).dropna()
                     xf = xf.reindex(yf.index)
@@ -367,11 +351,21 @@ for d in tqdm(test_dates, desc="  Walk-Forward"):
         y_t_   = y_tr.iloc[:cut]
         X_v_   = X_tr[current_fold_factors].iloc[cut:]
         y_v_   = y_tr.iloc[cut:]
+        
+        # LTR: 將原始報酬轉為每個時間截面 0~4 級的排名分數
+        y_t_rank = y_t_.groupby(level=0).transform(lambda x: pd.qcut(x.rank(method='first'), 5, labels=[0, 1, 2, 3, 4])).astype(int)
+        y_v_rank = y_v_.groupby(level=0).transform(lambda x: pd.qcut(x.rank(method='first'), 5, labels=[0, 1, 2, 3, 4])).astype(int)
+        
+        group_t = X_t_.groupby(level=0).size().values
+        group_v = X_v_.groupby(level=0).size().values
 
-        model = lgb.LGBMRegressor(**LGBM_PARAMS)
+        model = lgb.LGBMRanker(**LGBM_PARAMS)
         model.fit(
-            X_t_, y_t_,
-            eval_set=[(X_v_, y_v_)],
+            X_t_, y_t_rank,
+            group=group_t,
+            eval_set=[(X_v_, y_v_rank)],
+            eval_group=[group_v],
+            eval_at=[TOP_K],
             callbacks=[lgb.early_stopping(50, verbose=False),
                        lgb.log_evaluation(period=-1)],
         )
@@ -435,7 +429,9 @@ def softmax_weights(scores: pd.Series, temp: float, top_k: int, prev_stocks: set
             new_stocks = remaining_scores.nlargest(needed).index.tolist()
             final_stocks = kept_stocks + new_stocks
         else:
-            final_stocks = kept_stocks[:top_k]
+            # FIX: kept_stocks 來自 set 迭代，順序不確定。必須按 score 排序後再截斷，
+            # 確保保留的是分數最高的前 top_k 名，而不是隨機截斷。
+            final_stocks = sorted(kept_stocks, key=lambda s: scores[s], reverse=True)[:top_k]
         top = scores[final_stocks]
     else:
         top = scores.nlargest(top_k)
@@ -458,7 +454,7 @@ for date, row in pred_wide.iterrows():
         row      = row[liq_ok]
 
     if is_bull_monthly.get(date, False) and len(row) >= TOP_K:
-        w = softmax_weights(row, WEIGHT_TEMP, TOP_K, prev_stocks, keep_top_k=80)
+        w = softmax_weights(row, WEIGHT_TEMP, TOP_K, prev_stocks, keep_top_k=120)
         weight_rows[date] = w
         prev_stocks = set(w.index)  # 記錄當月持股供下個月留校察看
     else:
@@ -478,13 +474,15 @@ print("\n[7/7] Running vectorbt backtest…")
 import vectorbt as vbt
 
 # Expand monthly weights to daily (forward-fill)
-weights_daily = weights_df.reindex(close.index, method="ffill").fillna(0.0)
+# FIX4: Shift by 1 day to prevent micro-lookahead bias. 
+# Model output computed on End-of-Month using EOD data (e.g. 15:00 inst. net buy), executed on next day's close.
+weights_daily = weights_df.reindex(close.index, method="ffill").shift(1).fillna(0.0)
 
 # Use common clean stocks
+# FIX1: 去除 .bfill() 與 .dropna(axis=1) 防止「新股提早偷看」與「倖存者偏差(忽略下市虧損)」
 close_clean = (close.loc[TEST_START:]
                .replace(0, np.nan)
-               .ffill().bfill()
-               .dropna(axis=1))
+               .ffill(limit=5))
 common      = close_clean.columns.intersection(weights_daily.columns)
 c_vbt       = close_clean[common]
 w_vbt       = weights_daily.loc[TEST_START:, common]
@@ -588,7 +586,9 @@ final_preds.to_pickle("predictions.pkl")
 weights_df.to_pickle("weights.pkl")
 eq.to_pickle("eq.pkl")
 eq_bm.to_pickle("bm_eq.pkl")
-print("\n  Saved: predictions.pkl / weights.pkl / eq.pkl")
+# FIX: 儲存 money_wide 供 Research 11 的市值加權研究使用
+money_wide.to_pickle(os.path.join(CACHE, "money_wide.pkl"))
+print("\n  Saved: predictions.pkl / weights.pkl / eq.pkl / finmind_cache/money_wide.pkl")
 
 print("\nDone!")
 import subprocess

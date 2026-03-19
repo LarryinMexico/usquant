@@ -182,10 +182,19 @@ if not is_bull_market:
     target_weights = pd.Series(dtype=float)
 
 # ─── 7. 換股邏輯 ─────────────────────────────────────────────────────────────────
-# 8% 單支持股上限：weight cap 後重新標準化
+# 8% 單支持股上限：使用迭代收斂算法（最多20次）
+# 一次 clip+renorm 可能讓其他股票重新超過 8%，需迭代直到所有股票都在上限以下。
+def apply_weight_cap(weights: pd.Series, cap: float = 0.08, max_iter: int = 20) -> pd.Series:
+    for _ in range(max_iter):
+        clipped  = weights.clip(upper=cap)
+        renormed = clipped / clipped.sum()
+        if (renormed <= cap + 1e-9).all():
+            return renormed
+        weights = renormed
+    return weights  # fallback
+
 if not target_weights.empty:
-    target_weights = target_weights.clip(upper=MAX_SINGLE_WEIGHT)
-    target_weights = target_weights / target_weights.sum()  # 重新正規化
+    target_weights = apply_weight_cap(target_weights, MAX_SINGLE_WEIGHT)
 
 current_stocks   = set(pf["positions"].keys())
 target_stocks    = set(target_weights.index[target_weights > 0]) if not target_weights.empty else set()
@@ -207,61 +216,83 @@ session_has_pnl = False
 
 if is_rebalance_day:
     print(f"  觸發部位調整 (目前現金: {pf['cash']:,.0f})")
-    cost_basis = pf.get("cost_basis", {})  # {stock_id: avg_cost_per_share}
-
-    # ── 全部平倉（加入手續費 + 稅 + 滑價），計算真實實現損益
-    for stock, shares in list(pf["positions"].items()):
-        if stock in latest_prices:
-            raw_price   = latest_prices[stock]
-            slip_price  = raw_price * (1 - SLIPPAGE)
-            revenue     = shares * slip_price
-            fee_tax     = revenue * (FEE_RATE + TAX_RATE)
-            net_revenue = revenue - fee_tax
-            pf["cash"] += net_revenue
-            cn_name = name_map.get(str(stock), stock)
-
-            # 真實實現損益 = 賣出淨收 - 原始買入成本
-            orig_cost = cost_basis.get(stock, None)
-            if orig_cost is not None:
-                real_cost   = shares * orig_cost  # 當初買入的總成本
-                stock_pnl   = net_revenue - real_cost
-                sign        = "+" if stock_pnl >= 0 else ""
-                session_realized_pnl += stock_pnl
-                session_has_pnl = True
-                trade_logs.append(
-                    f"賣出 {stock} {cn_name} {shares}股成本@{orig_cost:.2f}"
-                    f" 賣@{slip_price:.1f} 實現{sign}{stock_pnl:,.0f}"
-                )
-            else:
-                trade_logs.append(f"賣出 {stock} {cn_name} {shares}股 @{slip_price:.1f} 淨收 {net_revenue:,.0f}")
-
-    pf["positions"] = {}
-    pf["cost_basis"] = {}    # 清空舊成本記錄
-    current_nav = pf["cash"]
-
-    # ── 再建倉（風控），並記錄新成本
+    cost_basis = pf.get("cost_basis", {})
+    
+    target_values = {}
     if not target_weights.empty:
         investable_cash = current_nav * MAX_INVEST_RATIO
-        new_cost_basis  = {}
-        buy_total_cost  = 0.0
-        for stock, w in target_weights.items():
-            if stock not in latest_prices:
-                continue
-            budget     = investable_cash * w
+        target_values = (target_weights * investable_cash).to_dict()
+
+    # 1. 賣出：落榜的清倉，或者佔比嚴重超標的減碼
+    for stock, shares in list(pf["positions"].items()):
+        current_val = shares * latest_prices.get(stock, 0)
+        target_val = target_values.get(stock, 0)
+        
+        # 門檻：當市值超過目標 5000 元以上（避免零股無意義換倉）或目標為 0 時賣出
+        if current_val > target_val + 5000:
+            sell_val = current_val - target_val
+            sell_shares = int(sell_val / latest_prices.get(stock, 1))
+            
+            if sell_shares >= shares or target_val == 0:
+                sell_shares = shares  # 安全起見，全賣
+                
+            if sell_shares > 0:
+                raw_price   = latest_prices[stock]
+                slip_price  = raw_price * (1 - SLIPPAGE)
+                revenue     = sell_shares * slip_price
+                fee_tax     = revenue * (FEE_RATE + TAX_RATE)
+                net_revenue = revenue - fee_tax
+                pf["cash"] += net_revenue
+                cn_name = name_map.get(str(stock), stock)
+                
+                # 計算實現損益
+                orig_cost = cost_basis.get(stock, None)
+                if orig_cost is not None and sell_shares == shares:
+                    # 完全平倉時結算損益
+                    stock_pnl = net_revenue - (sell_shares * orig_cost)
+                    sign = "+" if stock_pnl >= 0 else ""
+                    session_realized_pnl += stock_pnl
+                    session_has_pnl = True
+                    trade_logs.append(f"賣出 {stock} {cn_name} {shares}股成本@{orig_cost:.2f} 賣@{slip_price:.1f} 實現{sign}{stock_pnl:,.0f}")
+                    del cost_basis[stock]
+                else:
+                    trade_logs.append(f"減碼 {stock} {cn_name} {sell_shares}股 @{slip_price:.1f} 淨收 {net_revenue:,.0f}")
+                
+                pf["positions"][stock] -= sell_shares
+                if pf["positions"][stock] == 0:
+                    del pf["positions"][stock]
+
+    # 2. 買進：針對未達標的新進榜或需加碼的股票
+    for stock, target_val in target_values.items():
+        if stock not in latest_prices:
+            continue
+            
+        current_shares = pf.get("positions", {}).get(stock, 0)
+        current_val = current_shares * latest_prices[stock]
+        
+        # 門檻：當市值低於目標 5000 元以上（避免微小加碼）才買進
+        if current_val < target_val - 5000:
+            buy_val = target_val - current_val
             raw_price  = latest_prices[stock]
             slip_price = raw_price * (1 + SLIPPAGE)
-            shares     = int(budget // slip_price)
-            cost       = shares * slip_price
+            buy_shares = int(buy_val // slip_price)
+            cost       = buy_shares * slip_price
             fee        = cost * FEE_RATE
-
-            if shares > 0 and (pf["cash"] - cost - fee) >= 0:
-                pf["positions"][stock] = shares
-                pf["cost_basis"][stock] = round(slip_price, 4)  # 記錄買入均價
+            
+            if buy_shares > 0 and (pf["cash"] - cost - fee) >= 0:
+                pf["positions"][stock] = current_shares + buy_shares
                 pf["cash"] -= (cost + fee)
-                buy_total_cost += (cost + fee)
                 cn_name = name_map.get(str(stock), stock)
-                trade_logs.append(f"買進 {stock} {cn_name} {shares}股 @{slip_price:.1f} 成本 {cost+fee:,.0f}")
+                
+                # 重新計算加權平均成本
+                old_shares = current_shares
+                old_cost = cost_basis.get(stock, slip_price)
+                new_avg_cost = ((old_shares * old_cost) + cost) / (old_shares + buy_shares)
+                cost_basis[stock] = round(new_avg_cost, 4)
+                
+                trade_logs.append(f"買進 {stock} {cn_name} {buy_shares}股 @{slip_price:.1f} 成本 {cost+fee:,.0f}")
 
+    pf["cost_basis"] = cost_basis
     pf["last_trade_date"] = str(latest_date.date())
 
     # 記錄到 trade_log_history
