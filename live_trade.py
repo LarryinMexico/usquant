@@ -206,9 +206,35 @@ if force_rebalance:
     print("  [force_rebalance=true] 強制換倉模式，換倉後將自動清除旗標")
     pf["force_rebalance"] = False  # 執行後自動清除，避免每天都換
 
-is_rebalance_day = force_rebalance or \
-                   (current_stocks != target_stocks) or \
-                   (len(pf["positions"]) == 0 and not target_weights.empty)
+# freeze_until 旗標：在 portfolio.json 中設 "freeze_until": "YYYY-MM-DD" 可凍結換倉
+# 用途：月中更新 weights.pkl 後不希望立刻換倉，等到下個月初自然再換
+# 到期後自動清除（不需要手動移除）
+freeze_until_str = pf.get("freeze_until", None)
+if freeze_until_str:
+    from datetime import date as _date
+    freeze_date = _date.fromisoformat(freeze_until_str)
+    today       = latest_date.date() if hasattr(latest_date, 'date') else _date.fromisoformat(str(latest_date))
+    if today <= freeze_date:
+        print(f"  [freeze_until={freeze_until_str}] 換倉凍結中，今日 {today} 尚未到期，跳過換倉")
+        # 凍結期間直接跳到 NAV 結算，不執行換倉
+        force_rebalance = False
+        current_stocks  = set(pf["positions"].keys())   # 強制讓 target == current
+        target_weights  = pd.Series(                    # 重設 target = 現有持股比例（不換倉）
+            {s: pf["positions"][s] * latest_prices.get(s, 0) for s in pf["positions"]},
+            dtype=float
+        )
+        if target_weights.sum() > 0:
+            target_weights = target_weights / target_weights.sum()
+        target_stocks = current_stocks
+    else:
+        print(f"  [freeze_until={freeze_until_str}] 已到期，自動解除凍結")
+        pf["freeze_until"] = None  # 自動清除，不需要手動移除
+
+is_rebalance_day = (not pf.get("freeze_until")) and (
+    force_rebalance or
+    (current_stocks != target_stocks) or
+    (len(pf["positions"]) == 0 and not target_weights.empty)
+)
 
 trade_logs = []
 session_realized_pnl = 0.0  # 真實實現損益（賣出收入 - 原始買入成本）
