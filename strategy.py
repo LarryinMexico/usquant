@@ -454,7 +454,7 @@ for date, row in pred_wide.iterrows():
         row      = row[liq_ok]
 
     if is_bull_monthly.get(date, False) and len(row) >= TOP_K:
-        w = softmax_weights(row, WEIGHT_TEMP, TOP_K, prev_stocks, keep_top_k=120)
+        w = softmax_weights(row, WEIGHT_TEMP, TOP_K, prev_stocks, keep_top_k=80)  # R11 new: keep=80 beats keep=120 with ATR-fixed predictions
         weight_rows[date] = w
         prev_stocks = set(w.index)  # 記錄當月持股供下個月留校察看
     else:
