@@ -33,7 +33,7 @@ TRAIN_MONTHS   = 48       # rolling train window (延長到 48 個月)
 PURGE_MONTHS   = 1        # purge gap (data-leakage prevention)
 STEP_MONTHS    = 3        # retrain every N months
 TEST_START     = pd.Timestamp("2019-01-01")  # FIX1: 延長回測期（原 2022-01-01）
-TOP_K          = 40       # optimized portfolio size from Sweep
+TOP_K          = 5        # aggressive concentrated portfolio size
 WEIGHT_TEMP    = 5.0      # softmax temperature (equal weight to cut turnover)
 FEE            = (1.425 * 2 + 3) / 1000 / 2   # 0.2925% 單邊對稱手續費 (買0.1425% + 賣0.1425% + 交易稅0.3%)
 TAX            = 3 / 1000
@@ -454,7 +454,7 @@ for date, row in pred_wide.iterrows():
         row      = row[liq_ok]
 
     if is_bull_monthly.get(date, False) and len(row) >= TOP_K:
-        w = softmax_weights(row, WEIGHT_TEMP, TOP_K, prev_stocks, keep_top_k=80)  # R11 new: keep=80 beats keep=120 with ATR-fixed predictions
+        w = softmax_weights(row, WEIGHT_TEMP, TOP_K, prev_stocks, keep_top_k=10)  # Buffered for 5-stock portfolio
         weight_rows[date] = w
         prev_stocks = set(w.index)  # 記錄當月持股供下個月留校察看
     else:
