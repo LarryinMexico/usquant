@@ -33,7 +33,7 @@ TRAIN_MONTHS   = 48       # rolling train window (延長到 48 個月)
 PURGE_MONTHS   = 1        # purge gap (data-leakage prevention)
 STEP_MONTHS    = 3        # retrain every N months
 TEST_START     = pd.Timestamp("2019-01-01")  # FIX1: 延長回測期（原 2022-01-01）
-TOP_K          = 5        # aggressive concentrated portfolio size
+TOP_K          = 5        # concentrated portfolio (TOP_K=20 tested worse: CAGR 4.04% vs 5.04%)
 WEIGHT_TEMP    = 5.0      # softmax temperature (equal weight to cut turnover)
 FEE            = (1.425 * 2 + 3) / 1000 / 2   # 0.2925% 單邊對稱手續費 (買0.1425% + 賣0.1425% + 交易稅0.3%)
 TAX            = 3 / 1000
