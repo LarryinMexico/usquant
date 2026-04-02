@@ -1,5 +1,5 @@
 {
-  "force_rebalance": false,
+  "force_rebalance": true,
   "cash": 93008.04640306617,
   "last_trade_date": "2026-04-01",
   "positions": {

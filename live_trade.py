@@ -185,6 +185,11 @@ if not is_bull_market:
 # 8% 單支持股上限：使用迭代收斂算法（最多20次）
 # 一次 clip+renorm 可能讓其他股票重新超過 8%，需迭代直到所有股票都在上限以下。
 def apply_weight_cap(weights: pd.Series, cap: float = 0.08, max_iter: int = 20) -> pd.Series:
+    import math
+    # 當持股數 < ceil(1/cap) 時（例如持 5 檔、上限 8%：5×8%=40%<100%），
+    # 數學上不可能讓所有股票都低於 cap，直接返回等權分配。
+    if len(weights) < math.ceil(1 / cap):
+        return weights / weights.sum()
     for _ in range(max_iter):
         clipped  = weights.clip(upper=cap)
         renormed = clipped / clipped.sum()
