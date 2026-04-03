@@ -29,9 +29,11 @@ print("=" * 62)
 
 # ─── Config ──────────────────────────────────────────────────────────────────
 CACHE          = "finmind_cache"
-TRAIN_MONTHS   = 48       # rolling train window (延長到 48 個月)
+TRAIN_MONTHS   = 24       # 縮短訓練視窗：原 48 個月 → 24 個月
+                           # 原因：Factor Stability 顯示 2026 年因子行為逆轉，
+                           # 48 個月讓模型學到過時規律，24 個月更快跟上市場節奏
 PURGE_MONTHS   = 1        # purge gap (data-leakage prevention)
-STEP_MONTHS    = 3        # retrain every N months
+STEP_MONTHS    = 1        # 每月重新訓練（原 3 個月）— 配合短視窗，更即時更新模型
 TEST_START     = pd.Timestamp("2019-01-01")  # FIX1: 延長回測期（原 2022-01-01）
 TOP_K          = 5        # concentrated portfolio (TOP_K=20 tested worse: CAGR 4.04% vs 5.04%)
 WEIGHT_TEMP    = 5.0      # softmax temperature (equal weight to cut turnover)
@@ -195,30 +197,51 @@ common_t        = trust_net.columns.intersection(vol_sum20.columns)
 foreign_net_20d = foreign_net[common_f].rolling(20).sum() / vol_sum20[common_f].replace(0, np.nan)
 trust_net_10d   = trust_net[common_t].rolling(10).sum()  / vol_sum20[common_t].replace(0, np.nan)
 
+# ── P4: Regime feature (market-wide: proportion of bull days per month) ────────
+# 同一個月所有股票共享同一個值，不做截面 zscore（截面方差為 0）
+_tw50_r      = close["0050"]
+_sig_60ma_r  = (_tw50_r > _tw50_r.rolling(60).mean()).astype(float)
+_close_m_idx = close.resample("ME").last().index
+_regime_vals = _sig_60ma_r.resample("ME").mean().reindex(_close_m_idx)
+regime_wide  = pd.DataFrame(
+    np.outer(_regime_vals.values, np.ones(len(close.columns))),
+    index=_close_m_idx,
+    columns=close.columns
+)
+
 # ── Monthly factors dict ──────────────────────────────────────────────────────
 factor_defs = {
-    # v3 factors
-    "mom_1m"         : resample_monthly(mom_1m),
-    "mom_3m"         : resample_monthly(mom_3m),
-    "mom_6m"         : resample_monthly(mom_6m),
-    "rsi_14"         : resample_monthly(rsi_14),
-    "vol_ratio"      : resample_monthly(vol_ratio),
-    "rev_yoy"        : resample_monthly(rev_yoy_d),
-    "rev_mom"        : resample_monthly(rev_mom_d),
-    "foreign_net_20d": resample_monthly(foreign_net_20d),
-    "trust_net_10d"  : resample_monthly(trust_net_10d),
-    # NEW v4 factors
-    "mom_1m_ra"      : resample_monthly(mom_1m_ra),     # risk-adj momentum
-    "price_52w"      : resample_monthly(price_to_52w),  # 52w high ratio
-    # "breakout"       : resample_monthly(breakout_signal), # DROP: Phase 3-A Noise Factor
-    "atr_rel"        : resample_monthly(atr_rel),       # relative volatility
-    "rev_accel"      : resample_monthly(rev_accel_d),   # revenue acceleration
+    # ── 動能因子（REVIEW：71% 一致，2026 已逆轉回正，不翻轉）─────────────────
+    "mom_1m"         : resample_monthly(-mom_1m),       # NEGATE: 100% contrarian
+    "mom_3m"         : resample_monthly(-mom_3m),       # NEGATE: 86% contrarian
+    "mom_6m"         : resample_monthly(mom_6m),        # REVIEW 71%: leave, 2026 +1.01 positive
+    "mom_1m_ra"      : resample_monthly(mom_1m_ra),     # REVIEW 71%: leave, 2026 +1.03 positive
+    "price_52w"      : resample_monthly(price_to_52w),  # KEEP: 100% positive, no change
+    # ── 技術與波動因子 ─────────────────────────────────────────────────────────
+    "rsi_14"         : resample_monthly(-rsi_14),       # NEGATE: 86% contrarian
+    "atr_rel"        : resample_monthly(-atr_rel),      # NEGATE: 86% contrarian
+    "vol_ratio"      : resample_monthly(vol_ratio),     # REVIEW 71%: leave
+    # ── 籌碼因子 ──────────────────────────────────────────────────────────────
+    "foreign_net_20d": resample_monthly(foreign_net_20d),  # REVIEW 71%: leave, 2026 +2.8 very strong
+    # P2: NEGATED trust_net_10d — 100% contrarian（投信大買 = 賣訊號）
+    "trust_net_10d"  : resample_monthly(-trust_net_10d),
+    # ── 營收因子 ──────────────────────────────────────────────────────────────
+    "rev_yoy"        : resample_monthly(rev_yoy_d),     # REVIEW 71%: leave, direction mixed
+    "rev_mom"        : resample_monthly(-rev_mom_d),    # NEGATE: 86% contrarian
+    "rev_accel"      : resample_monthly(-rev_accel_d),  # NEGATE: 86% contrarian
+    # P4: Regime（市場牛熊比例，讓模型在不同環境下學習不同因子權重）
+    "regime"         : regime_wide,
 }
 
 print(f"  Total factors: {len(factor_defs)}")
 
 # z-score + long format
-factors_z = {name: zscore_xs(df) for name, df in factor_defs.items()}
+# P4: regime 是全市場共同值，截面方差為 0，跳過 zscore 避免產生 NaN
+MARKET_FEATURES = {"regime"}
+factors_z = {
+    name: df if name in MARKET_FEATURES else zscore_xs(df)
+    for name, df in factor_defs.items()
+}
 combined_long = [to_long(df, name) for name, df in factors_z.items()]
 X_raw = pd.concat(combined_long, axis=1)
 
