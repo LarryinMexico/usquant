@@ -15,15 +15,47 @@ live_trade.py
 """
 
 import os
+import sys
 import json
 import requests
 import pandas as pd
+from datetime import date, timedelta
 from dotenv import load_dotenv
 
 load_dotenv()
 
 CACHE_DIR      = "finmind_cache"
 PORTFOLIO_FILE = "portfolio.json"
+
+# ─── 0. 台股交易日檢查（早出，避免假日誤觸）────────────────────────────────────────
+def is_taiwan_market_open(check_date: date) -> bool:
+    """
+    用 FinMind TaiwanStockTradingVolume 查詢指定日期是否有成交資料。
+    若回傳為空代表休市（國定假日、週末等）。
+    使用 0050 作為探針（流動性最高，幾乎每個交易日都有資料）。
+    """
+    date_str = check_date.isoformat()
+    url = (
+        "https://api.finmindtrade.com/api/v4/data"
+        "?dataset=TaiwanStockPrice"
+        f"&data_id=0050"
+        f"&start_date={date_str}"
+        f"&end_date={date_str}"
+    )
+    try:
+        resp = requests.get(url, timeout=10)
+        data = resp.json().get("data", [])
+        return len(data) > 0
+    except Exception as e:
+        print(f"[WARN] 無法確認交易日，預設繼續執行: {e}")
+        return True  # 網路異常時保守處理：繼續執行
+
+today = date.today()
+print(f"[交易日檢查] 今日日期: {today}")
+if not is_taiwan_market_open(today):
+    print(f"[交易日檢查] {today} 非台股交易日（國定假日或休市），程式結束，不推播 LINE。")
+    sys.exit(0)
+print(f"[交易日檢查] {today} 為交易日，繼續執行。")
 
 # 費用參數
 FEE_RATE          = 0.001425   # 0.1425% 手續費
