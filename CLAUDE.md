@@ -110,6 +110,10 @@ uv run pytest               # unit tests, no API key or network needed
 uv run pytest -m live       # tests that hit the real Sharadar API (needs a key)
 uv run ruff check .         # lint
 uv run ruff format .        # format
+
+uv run usquant config       # print the loaded configuration
+uv run usquant sync         # mirror Sharadar locally, then run the quality gate
+uv run usquant sync sep sf1 --full   # refetch specific tables from scratch
 ```
 
 Python is pinned to 3.12 via `.python-version`. The system interpreter is
@@ -132,10 +136,40 @@ data sync. Alpaca paper credentials are free and need no funded account.
   is how the previous project ended up tuning parameters against its own test
   set.
 
+## What exists
+
+- `config` -- validated parameter loading. Rejects the contradictions the old
+  project shipped (unreachable weight caps, zero purge, label horizon longer
+  than the purge gap).
+- `data.schema` -- explicit Sharadar table definitions, so upstream renames
+  fail at sync rather than becoming absent factor values later.
+- `data.client` -- `SharadarClient` protocol, a Nasdaq Data Link
+  implementation, and an in-memory fake used throughout the tests.
+- `data.store` -- parquet mirror queried through DuckDB, incremental via
+  `lastupdated` so restatements are picked up as well as new rows.
+- `data.pit` -- the point-in-time join. See the rules above.
+- `data.universe` -- point-in-time membership including delisted names, with
+  the raw-close price screen.
+- `data.quality` -- the gate. Missing rates, price sanity, date continuity,
+  unexplained extreme moves, row-count regressions, and a check that
+  `datekey` really is a filing date.
+
 ## Known limitations
 
-- No market data has been loaded. The data layer is verified against synthetic
-  fixtures only; real-data verification is pending the Sharadar subscription.
+- **No market data has ever been loaded.** The data layer is verified against
+  synthetic fixtures only. Real-data verification is pending the Sharadar
+  subscription: delisted-name spot checks (SIVB, BBBY, ATVI, TWTR, VMW),
+  `closeadj` cross-checked against another source, a real restatement, and
+  universe counts over time.
 - No factors, model, backtest, or execution code exists yet.
 - The broker abstraction targets Alpaca paper first. Alpaca's availability to
   Taiwan residents has not been confirmed with their support team.
+
+## Testing approach
+
+Correctness rules are verified by mutation, not just by assertion. Breaking a
+guard must make a specific test fail. This has been checked for: the config
+guards, the `datekey` filter and the reportperiod-instead-of-datekey mistake,
+the raw-close price screen, adjusted-price returns, and the survivorship
+filter. When adding a rule, break it deliberately once and confirm something
+goes red.
