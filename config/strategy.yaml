@@ -1,0 +1,84 @@
+# Strategy parameters.
+#
+# This file is the ONLY place strategy parameters are defined. The backtest,
+# the live executor, and the reports all read from here via usquant.config.
+# Never hardcode a parameter that belongs in this file -- the previous project
+# failed precisely because the same parameter was written in three places and
+# silently drifted apart.
+
+# ─── Rebalancing ──────────────────────────────────────────────────────────────
+rebalance:
+  # Cross-sectional signals are computed monthly.
+  frequency: monthly
+  # Signals are computed from data known as of the close of the rebalance date,
+  # and orders execute at the NEXT session. This lag is applied identically in
+  # the backtest and in live trading; it is not optional.
+  execution_lag_days: 1
+
+# ─── Portfolio construction ───────────────────────────────────────────────────
+portfolio:
+  # Number of names held. Fractional shares make 30-50 feasible at small capital.
+  n_holdings: 40
+  # Softmax temperature over predicted scores. Higher = closer to equal weight.
+  # Equal weight is a deliberate default: score magnitudes from a ranker are not
+  # calibrated returns, so leaning on them is unjustified until proven otherwise.
+  weight_temperature: 5.0
+  # Names already held stay in if they rank within this many places. Reduces
+  # turnover without materially changing exposure.
+  inertia_keep_rank: 60
+  # Fraction of NAV deployed. The remainder is a cash buffer.
+  invest_ratio: 0.98
+
+# ─── Risk limits ──────────────────────────────────────────────────────────────
+# Applied inside portfolio.construct, so backtest and live cannot diverge.
+risk:
+  max_weight_per_name: 0.05
+  max_weight_per_sector: 0.30
+  # Reject a rebalance that would turn over more than this fraction of the book.
+  max_turnover_per_rebalance: 0.60
+
+# ─── Transaction costs ────────────────────────────────────────────────────────
+# US equities: zero commission at Alpaca. What remains is regulatory fees on
+# sells, the bid-ask spread, and market impact.
+costs:
+  commission_per_share: 0.0
+  # SEC Section 31 fee, charged on the sell side only, as a fraction of proceeds.
+  # Rate is revised periodically; verify against the current SEC fee advisory.
+  sec_fee_rate: 0.0000278
+  # FINRA Trading Activity Fee, sell side only, per share, capped per trade.
+  finra_taf_per_share: 0.000166
+  finra_taf_cap: 8.30
+  # Half-spread paid on each side, in basis points, by liquidity tier.
+  # Tiers are assigned from dollar volume; see costs.py.
+  half_spread_bps:
+    mega: 1.0
+    large: 2.0
+    mid: 5.0
+    small: 15.0
+  # Market impact: bps of slippage per 1% of ADV consumed.
+  impact_bps_per_pct_adv: 10.0
+
+# ─── Model ────────────────────────────────────────────────────────────────────
+model:
+  # Walk-forward cross validation.
+  train_months: 60
+  # Gap between the end of training and the start of testing, to prevent the
+  # forward-looking label of the last training sample overlapping the test set.
+  purge_months: 1
+  # Additional gap after the test window before data re-enters training.
+  embargo_months: 1
+  test_months: 3
+  # Fraction of the training window held out for early stopping. This slice is
+  # ALSO purged from the training data -- the previous project omitted that.
+  validation_fraction: 0.2
+  # Number of factors selected inside each fold, by signed IC. Never by |IC|,
+  # and never using data outside the fold's training window.
+  n_factors: 12
+
+# ─── Labels ───────────────────────────────────────────────────────────────────
+labels:
+  # Forward return horizon, in months, matched to the rebalance frequency.
+  horizon_months: 1
+  # Excess return is measured against this cross-sectional baseline.
+  # One of: market_median, sector_median
+  baseline: sector_median

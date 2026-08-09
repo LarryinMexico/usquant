@@ -1,0 +1,41 @@
+# Investable universe rules.
+#
+# Applied point-in-time at each rebalance date. A name that fails any rule on
+# that date is not investable on that date -- rules are never applied using
+# data from after the rebalance date.
+
+universe:
+  # Only common stock. Sharadar TICKERS.category distinguishes these from ADRs,
+  # funds, and other instruments.
+  categories:
+    - "Domestic Common Stock"
+    - "Domestic Common Stock Primary Class"
+    - "Canadian Common Stock"
+    - "Canadian Common Stock Primary Class"
+
+  exchanges:
+    - NYSE
+    - NASDAQ
+    - NYSEMKT
+
+  # Minimum RAW close price. Must use the unadjusted close: closeadj is rebased
+  # to today, so filtering history on it applies a future adjustment factor to
+  # the past. This is a subtle lookahead and is enforced in universe.py.
+  min_price: 5.0
+
+  # Minimum market capitalisation in USD, from SHARADAR/DAILY.
+  min_market_cap: 300_000_000
+
+  # Minimum median dollar volume over the trailing window, in USD.
+  min_dollar_volume: 5_000_000
+  dollar_volume_window_days: 60
+
+  # A name must have at least this many trading days of price history before it
+  # is eligible, so that trailing factors are defined.
+  min_history_days: 252
+
+  # Exclude names whose last trade date is within this many days of the
+  # rebalance date. Not a survivorship filter: delisted names remain in the
+  # historical universe on every date they were genuinely tradable. This only
+  # avoids entering a position days before a known delisting.
+  exclude_if_delisting_within_days: 5
