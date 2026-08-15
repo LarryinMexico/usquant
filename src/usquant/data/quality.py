@@ -16,14 +16,14 @@ at once. `Report.raise_if_failed` is the gate.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 
 import pandas as pd
 
 from usquant.data import schema
 
 
-class Severity(str, Enum):
+class Severity(StrEnum):
     # Halts the pipeline. Data is wrong or unusable.
     ERROR = "error"
     # Worth a human looking, but not obviously wrong.
@@ -182,11 +182,7 @@ def check_extreme_returns(
     moves = wide.pct_change()
 
     flagged = (
-        moves.abs()
-        .stack()
-        .rename("abs_return")
-        .reset_index()
-        .rename(columns={"level_1": "ticker"})
+        moves.abs().stack().rename("abs_return").reset_index().rename(columns={"level_1": "ticker"})
     )
     flagged = flagged.loc[flagged["abs_return"] > threshold]
 
@@ -270,7 +266,9 @@ def check_price_sanity(sep: pd.DataFrame) -> list[Finding]:
             )
         )
 
-    inverted = sep.loc[(sep["low"] > sep["high"]) | (sep["close"] > sep["high"]) | (sep["close"] < sep["low"])]
+    inverted = sep.loc[
+        (sep["low"] > sep["high"]) | (sep["close"] > sep["high"]) | (sep["close"] < sep["low"])
+    ]
     if not inverted.empty:
         findings.append(
             Finding(

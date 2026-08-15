@@ -128,18 +128,14 @@ def investable_on(
     # Sufficient history for trailing factors to be defined.
     if config.min_history_days > 0:
         counts = history.groupby("ticker")["date"].count()
-        candidates = candidates.intersection(
-            counts.loc[counts >= config.min_history_days].index
-        )
+        candidates = candidates.intersection(counts.loc[counts >= config.min_history_days].index)
 
     # Price level, on the RAW close. See the module docstring.
     if config.min_price > 0:
         levels = price_levels(history)
         if not levels.empty:
             latest = levels.ffill().iloc[-1]
-            candidates = candidates.intersection(
-                latest.loc[latest >= config.min_price].index
-            )
+            candidates = candidates.intersection(latest.loc[latest >= config.min_price].index)
 
     # Liquidity: median traded value over the trailing window. Median rather
     # than mean so a single news-driven volume spike does not qualify a name
@@ -181,9 +177,7 @@ def build_history(
     rows = []
     for date in dates:
         stamp = pd.Timestamp(date)
-        for ticker in investable_on(
-            stamp, tickers=tickers, sep=sep, daily=daily, config=config
-        ):
+        for ticker in investable_on(stamp, tickers=tickers, sep=sep, daily=daily, config=config):
             rows.append({"date": stamp, "ticker": ticker})
     if not rows:
         return pd.DataFrame(columns=["date", "ticker"])

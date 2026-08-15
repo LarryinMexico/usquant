@@ -105,9 +105,9 @@ def as_of_many(
         frames.append(snapshot.reset_index())
 
     if not frames:
-        return pd.DataFrame(
-            columns=["as_of_date", "ticker", *fundamentals.columns]
-        ).set_index(["as_of_date", "ticker"])
+        return pd.DataFrame(columns=["as_of_date", "ticker", *fundamentals.columns]).set_index(
+            ["as_of_date", "ticker"]
+        )
 
     out = pd.concat(frames, ignore_index=True)
     return out.set_index(["as_of_date", "ticker"]).sort_index()

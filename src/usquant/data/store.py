@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -129,16 +129,16 @@ class Store:
         state = self._read_state()
         state[_slug(table)] = {
             "table": table.name,
-            "rows": int(len(merged)),
+            "rows": len(merged),
             "max_lastupdated": _max_lastupdated(merged),
-            "synced_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         self._write_state(state)
 
         return SyncResult(
             table=table.name,
-            rows_fetched=int(len(fetched)),
-            rows_total=int(len(merged)),
+            rows_fetched=len(fetched),
+            rows_total=len(merged),
             since=since,
         )
 
@@ -149,9 +149,9 @@ class Store:
         state = self._read_state()
         state[_slug(table)] = {
             "table": table.name,
-            "rows": int(len(out)),
+            "rows": len(out),
             "max_lastupdated": _max_lastupdated(out),
-            "synced_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         self._write_state(state)
 
