@@ -16,12 +16,15 @@ build/
 
 # === Data lake ===
 # The local Sharadar mirror. Large, reproducible from the API, never committed.
-data/
+# Anchored with a leading slash: an unanchored `data/` also matches
+# src/usquant/data/, which silently excluded the entire data layer from git.
+/data/
 
 # === Generated artefacts ===
 # Model files, predictions, weights, reports. All reproducible from code + data.
-artifacts/
-*.html
+# Anchored for the same reason. Generated HTML lives here, so no blanket
+# *.html rule -- that would quietly swallow any template we later commit.
+/artifacts/
 
 # === System ===
 .DS_Store

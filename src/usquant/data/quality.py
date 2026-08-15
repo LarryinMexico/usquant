@@ -1,0 +1,350 @@
+"""Data quality gate.
+
+Runs after every sync and before anything downstream consumes the data. The
+purpose is narrow: stop bad data from reaching a model or an order, and say
+plainly what is wrong.
+
+The failure mode this exists to prevent is silent. A provider backfills a bad
+price, a column starts arriving null, a ticker's history develops a hole -- and
+the pipeline carries on, producing a model, weights, and orders that look
+entirely normal. By the time it shows up in returns the cause is weeks buried.
+
+Checks return findings rather than raising, so a report can show every problem
+at once. `Report.raise_if_failed` is the gate.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+
+import pandas as pd
+
+from usquant.data import schema
+
+
+class Severity(str, Enum):
+    # Halts the pipeline. Data is wrong or unusable.
+    ERROR = "error"
+    # Worth a human looking, but not obviously wrong.
+    WARNING = "warning"
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    check: str
+    severity: Severity
+    message: str
+    detail: pd.DataFrame | None = None
+
+    def __str__(self) -> str:
+        return f"[{self.severity.value}] {self.check}: {self.message}"
+
+
+class QualityError(RuntimeError):
+    """Raised when the gate fails. Carries the findings for inspection."""
+
+    def __init__(self, findings: list[Finding]) -> None:
+        self.findings = findings
+        super().__init__("\n".join(str(f) for f in findings))
+
+
+@dataclass
+class Report:
+    findings: list[Finding] = field(default_factory=list)
+
+    def add(self, finding: Finding) -> None:
+        self.findings.append(finding)
+
+    @property
+    def errors(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity is Severity.ERROR]
+
+    @property
+    def warnings(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity is Severity.WARNING]
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def raise_if_failed(self) -> None:
+        """The gate. Nothing downstream should run if this raises."""
+        if self.errors:
+            raise QualityError(self.errors)
+
+    def summary(self) -> str:
+        if not self.findings:
+            return "All quality checks passed."
+        return "\n".join(str(f) for f in self.findings)
+
+
+# ─── Individual checks ────────────────────────────────────────────────────────
+
+
+def check_missing_rate(
+    frame: pd.DataFrame,
+    table: schema.Table,
+    *,
+    max_missing: float = 0.05,
+    columns: list[str] | None = None,
+) -> list[Finding]:
+    """Flag columns whose null rate exceeds a threshold.
+
+    Applies to price columns by default. Fundamentals are legitimately sparse
+    -- not every company reports every line item -- so callers screen those
+    explicitly rather than inheriting a blanket rule.
+    """
+    if frame.empty:
+        return [Finding("missing_rate", Severity.ERROR, f"{table.name} is empty")]
+
+    targets = columns if columns is not None else list(table.columns)
+    findings = []
+    for column in targets:
+        if column not in frame.columns:
+            continue
+        rate = float(frame[column].isna().mean())
+        if rate > max_missing:
+            findings.append(
+                Finding(
+                    "missing_rate",
+                    Severity.ERROR,
+                    f"{table.name}.{column} is {rate:.1%} null (limit {max_missing:.1%})",
+                )
+            )
+    return findings
+
+
+def check_date_continuity(
+    sep: pd.DataFrame,
+    *,
+    max_gap_days: int = 10,
+    min_observations: int = 20,
+) -> list[Finding]:
+    """Flag tickers with holes in their price history.
+
+    A gap wider than a long weekend and holiday means either the provider
+    dropped data or the stock was halted. Both matter: a hole silently corrupts
+    every trailing factor computed across it.
+
+    Names are only checked between their own first and last observation, so a
+    genuine delisting is not reported as a gap.
+    """
+    if sep.empty:
+        return [Finding("date_continuity", Severity.ERROR, "sep is empty")]
+
+    rows = []
+    for ticker, group in sep.sort_values("date").groupby("ticker", observed=True):
+        if len(group) < min_observations:
+            continue
+        gaps = group["date"].diff().dt.days
+        worst = gaps.max()
+        if pd.notna(worst) and worst > max_gap_days:
+            at = group.loc[gaps.idxmax(), "date"]
+            rows.append({"ticker": ticker, "gap_days": int(worst), "resumes": at})
+
+    if not rows:
+        return []
+
+    detail = pd.DataFrame(rows).sort_values("gap_days", ascending=False)
+    return [
+        Finding(
+            "date_continuity",
+            Severity.WARNING,
+            f"{len(detail)} tickers have a price gap over {max_gap_days} days "
+            f"(worst: {detail['ticker'].iloc[0]}, {detail['gap_days'].iloc[0]} days)",
+            detail,
+        )
+    ]
+
+
+def check_extreme_returns(
+    sep: pd.DataFrame,
+    actions: pd.DataFrame | None = None,
+    *,
+    threshold: float = 0.50,
+) -> list[Finding]:
+    """Flag single-day moves beyond a threshold that no corporate action explains.
+
+    Large moves are real and common -- biotech readouts, takeovers, earnings
+    shocks -- so this cannot simply reject them. What it can do is subtract the
+    ones attributable to a split or dividend recorded in ACTIONS, and surface
+    the rest for inspection. An unexplained move of this size in a mega-cap is
+    usually corrupt data.
+
+    Returns are computed on `closeadj`, so a correctly adjusted split should
+    not appear here at all. One that does means the adjustment failed.
+    """
+    if sep.empty:
+        return [Finding("extreme_returns", Severity.ERROR, "sep is empty")]
+
+    wide = sep.pivot_table(index="date", columns="ticker", values="closeadj").sort_index()
+    moves = wide.pct_change()
+
+    flagged = (
+        moves.abs()
+        .stack()
+        .rename("abs_return")
+        .reset_index()
+        .rename(columns={"level_1": "ticker"})
+    )
+    flagged = flagged.loc[flagged["abs_return"] > threshold]
+
+    if flagged.empty:
+        return []
+
+    if actions is not None and not actions.empty:
+        corporate = actions.loc[
+            actions["action"].isin(["split", "dividend", "spinoff"]),
+            ["date", "ticker"],
+        ].drop_duplicates()
+        # A corporate action can settle a day either side of the price move.
+        explained = set()
+        for offset in (-1, 0, 1):
+            shifted = corporate.assign(date=corporate["date"] + pd.Timedelta(days=offset))
+            explained |= set(map(tuple, shifted.itertuples(index=False, name=None)))
+        keys = list(zip(flagged["date"], flagged["ticker"], strict=True))
+        flagged = flagged.loc[[k not in explained for k in keys]]
+
+    if flagged.empty:
+        return []
+
+    detail = flagged.sort_values("abs_return", ascending=False)
+    return [
+        Finding(
+            "extreme_returns",
+            Severity.WARNING,
+            f"{len(detail)} single-day moves over {threshold:.0%} unexplained by corporate "
+            f"actions (largest: {detail['ticker'].iloc[0]} "
+            f"{detail['abs_return'].iloc[0]:.0%} on {detail['date'].iloc[0].date()})",
+            detail,
+        )
+    ]
+
+
+def check_row_count_drop(
+    current: pd.DataFrame,
+    previous_rows: int | None,
+    table: schema.Table,
+    *,
+    max_shrink: float = 0.02,
+) -> list[Finding]:
+    """Flag a table that shrank between syncs.
+
+    Tables only grow. A drop means a partial fetch was written over a complete
+    one, which is the kind of thing that quietly halves a universe.
+    """
+    if previous_rows is None:
+        return []
+    if previous_rows == 0:
+        return []
+
+    shrink = (previous_rows - len(current)) / previous_rows
+    if shrink > max_shrink:
+        return [
+            Finding(
+                "row_count_drop",
+                Severity.ERROR,
+                f"{table.name} shrank {shrink:.1%} ({previous_rows:,} to {len(current):,} rows). "
+                f"A partial fetch may have overwritten complete data; re-run with full=True.",
+            )
+        ]
+    return []
+
+
+def check_price_sanity(sep: pd.DataFrame) -> list[Finding]:
+    """Prices must be positive and ordered: low <= close <= high."""
+    if sep.empty:
+        return [Finding("price_sanity", Severity.ERROR, "sep is empty")]
+
+    findings = []
+
+    nonpositive = sep.loc[sep["close"] <= 0]
+    if not nonpositive.empty:
+        findings.append(
+            Finding(
+                "price_sanity",
+                Severity.ERROR,
+                f"{len(nonpositive)} rows have a non-positive close",
+                nonpositive[["ticker", "date", "close"]],
+            )
+        )
+
+    inverted = sep.loc[(sep["low"] > sep["high"]) | (sep["close"] > sep["high"]) | (sep["close"] < sep["low"])]
+    if not inverted.empty:
+        findings.append(
+            Finding(
+                "price_sanity",
+                Severity.ERROR,
+                f"{len(inverted)} rows violate low <= close <= high",
+                inverted[["ticker", "date", "low", "close", "high"]],
+            )
+        )
+
+    return findings
+
+
+# ─── Composite ────────────────────────────────────────────────────────────────
+
+
+def check_prices(
+    sep: pd.DataFrame,
+    *,
+    actions: pd.DataFrame | None = None,
+    previous_rows: int | None = None,
+) -> Report:
+    """The standard battery for the price table."""
+    report = Report()
+    for finding in [
+        *check_missing_rate(sep, schema.SEP, columns=["close", "closeadj", "volume"]),
+        *check_price_sanity(sep),
+        *check_date_continuity(sep),
+        *check_extreme_returns(sep, actions),
+        *check_row_count_drop(sep, previous_rows, schema.SEP),
+    ]:
+        report.add(finding)
+    return report
+
+
+def check_fundamentals(sf1: pd.DataFrame, *, previous_rows: int | None = None) -> Report:
+    """The standard battery for fundamentals.
+
+    Includes the assumption check that matters most: `datekey` must lag
+    `reportperiod`. If a provider ever ships them equal, the point-in-time
+    guarantee in `usquant.data.pit` is void and every backtest built on it is
+    contaminated.
+    """
+    report = Report()
+
+    for finding in check_missing_rate(
+        sf1, schema.SF1, columns=["ticker", "datekey", "reportperiod", "dimension"], max_missing=0.0
+    ):
+        report.add(finding)
+
+    for finding in check_row_count_drop(sf1, previous_rows, schema.SF1):
+        report.add(finding)
+
+    if not sf1.empty:
+        lag = (sf1["datekey"] - sf1["reportperiod"]).dt.days
+        if (lag < 0).any():
+            report.add(
+                Finding(
+                    "reporting_lag",
+                    Severity.ERROR,
+                    f"{int((lag < 0).sum())} rows are filed before their period ends, "
+                    f"which is impossible",
+                )
+            )
+        median_lag = float(lag.median())
+        if median_lag < 15:
+            report.add(
+                Finding(
+                    "reporting_lag",
+                    Severity.ERROR,
+                    f"median filing lag is {median_lag:.0f} days. `datekey` is expected to be "
+                    f"the filing date, roughly 30-90 days after period end. A near-zero lag "
+                    f"means it is not, and every point-in-time guarantee is void.",
+                )
+            )
+
+    return report
