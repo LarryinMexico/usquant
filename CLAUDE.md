@@ -12,9 +12,10 @@ capital, with the full loop automated (data ingest, factor computation, model
 retraining, order placement, reconciliation, monitoring).
 
 **Current status: pre-data. Nothing has been backtested. No capital is at
-risk.** The data layer is being built; the Sharadar subscription is not yet
-active, so no real market data has ever been loaded. Any performance number
-produced before Phase 1's live-data verification passes is meaningless.
+risk.** The data layer is built and tested against synthetic fixtures, but no
+source adapters exist yet, so no real market data has ever been loaded. Any
+performance number produced before the real-data verification passes is
+meaningless.
 
 ## History: this replaces a Taiwan equity project
 
@@ -68,19 +69,49 @@ preference.
 7. **The ledger is append-only and reconciled against the broker daily.**
 8. **CI is a gate.** Lint and tests must pass.
 
+## Data sources: free only
+
+This project must cost nothing to run. That constraint is settled and shapes
+the data layer.
+
+**Fundamentals: SEC EDGAR.** Free, official, and better than a vendor feed in
+one respect -- it is the primary record. Every company that ever filed is
+present, including ones that later delisted, and each filing carries its own
+filing date.
+
+**Prices: Stooq bulk download, with yfinance as a fallback.** This is where
+free hurts. No free source carries clean price history for delisted companies.
+Yahoo removes them; bulk archives are patchy.
+
+**The consequence, stated plainly: some survivorship bias is unavoidable, so
+backtest returns are biased upward by an amount we can bound but not remove.**
+Results are usable for comparing variants and for cost sensitivity. They are
+not usable as an estimate of what the strategy would have earned. See
+`data/coverage.py`, which measures the gap per rebalance date; its summary must
+be printed on every backtest report.
+
+Two choices limit the damage. The universe requires a $2B minimum market cap,
+because delisting among large caps is usually acquisition at a premium --
+omitting those understates returns, an error in the safe direction -- whereas
+among small caps it is bankruptcy, which flatters. And the listed universe is
+derived from EDGAR rather than from whichever tickers the price source still
+serves, so the gap is measurable instead of invisible.
+
 ## Two correctness rules that are easy to get wrong
 
 Both are enforced in code and covered by tests. Do not weaken them.
 
-**Point-in-time fundamentals.** Sharadar does not filter for you. A quarterly
-report has `reportperiod` (the period end, e.g. 3/31) and `datekey` (when it
-was filed, e.g. 5/15). Joining on `reportperiod` gives the model six weeks of
-information it could not have had. Always filter `dimension == 'ARQ'` (as
-reported, never restated) **and** `datekey <= as_of_date`.
+**Point-in-time fundamentals.** A quarterly report has `period_end` (the fiscal
+period end, e.g. 3/31) and `filed` (when it reached the regulator, e.g. 5/15).
+Joining on `period_end` gives the model six weeks of information it could not
+have had. Always filter `filed <= as_of_date`. Restatements need no special
+handling: a restatement is a later filing of the same period, a separate row
+with its own filing date, so a query as of an earlier date returns the original
+figures.
 
-**`closeadj` versus `close`.** Returns use `closeadj`, which is adjusted for
+**`close_adj` versus `close`.** Returns use `close_adj`, which is adjusted for
 splits and dividends. Price-level filters -- "price above $5" -- must use the
-raw `close`. `closeadj` is rebased to the present, so filtering history with it
+raw `close`. `close_adj` is rebased to the present, so filtering history with it
 applies a future adjustment factor to the past. This is a quiet lookahead that
 survives casual review.
 
@@ -90,15 +121,15 @@ survives casual review.
 config/          strategy.yaml, universe.yaml -- the only parameter definitions
 src/usquant/
   config.py      typed, validated loading of the above
-  data/          Sharadar client, local store, point-in-time universe, quality gate
+  data/          sources, local store, point-in-time joins, universe, coverage, quality gate
   features/      factor registry and cross-sectional pipeline
   model/         purged walk-forward splits, fold-internal factor selection, training
   portfolio/     construct (shared by backtest and live), risk limits, cost model
   backtest/      vectorised engine and metrics
-  execution/     broker protocol, Alpaca adapter, append-only ledger, daily runner
+  execution/     broker protocol, paper simulator, append-only ledger, daily runner
   reporting/     tearsheets and dashboards
 tests/           imports src/usquant directly; no re-implementations
-data/            local Sharadar mirror (gitignored, reproducible)
+data/            local source mirror (gitignored, reproducible)
 artifacts/       models, predictions, weights, reports (gitignored, reproducible)
 ```
 
@@ -106,14 +137,14 @@ artifacts/       models, predictions, weights, reports (gitignored, reproducible
 
 ```bash
 uv sync --all-extras        # create/refresh the environment
-uv run pytest               # unit tests, no API key or network needed
-uv run pytest -m live       # tests that hit the real Sharadar API (needs a key)
+uv run pytest               # unit tests, no network or credentials needed
+uv run pytest -m live       # tests that hit a real source (none yet)
 uv run ruff check .         # lint
 uv run ruff format .        # format
 
 uv run usquant config       # print the loaded configuration
-uv run usquant sync         # mirror Sharadar locally, then run the quality gate
-uv run usquant sync sep sf1 --full   # refetch specific tables from scratch
+uv run usquant check        # run the quality gate over the stored tables
+uv run usquant sync         # mirror sources locally (adapters not built yet)
 ```
 
 Python is pinned to 3.12 via `.python-version`. The system interpreter is
@@ -122,8 +153,8 @@ not run this project with it.
 
 ## Environment
 
-Copy `.env.example` to `.env`. `NASDAQ_DATA_LINK_API_KEY` is required only for
-data sync. Alpaca paper credentials are free and need no funded account.
+Copy `.env.example` to `.env`. Nothing in the data layer requires a key --
+EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
 
 ## Rules for changing things
 
@@ -141,29 +172,36 @@ data sync. Alpaca paper credentials are free and need no funded account.
 - `config` -- validated parameter loading. Rejects the contradictions the old
   project shipped (unreachable weight caps, zero purge, label horizon longer
   than the purge gap).
-- `data.schema` -- explicit Sharadar table definitions, so upstream renames
-  fail at sync rather than becoming absent factor values later.
-- `data.client` -- `SharadarClient` protocol, a Nasdaq Data Link
-  implementation, and an in-memory fake used throughout the tests.
-- `data.store` -- parquet mirror queried through DuckDB, incremental via
-  `lastupdated` so restatements are picked up as well as new rows.
+- `data.schema` -- canonical, source-neutral table definitions. Sources adapt
+  into them, so swapping a provider touches only an adapter, and a renamed
+  upstream column fails at ingest rather than becoming an absent factor later.
+- `data.source` -- the `Source` protocol, shared normalisation, and an
+  in-memory fake used throughout the tests.
+- `data.store` -- parquet mirror queried through DuckDB, incremental where a
+  table has a version column.
 - `data.pit` -- the point-in-time join. See the rules above.
 - `data.universe` -- point-in-time membership including delisted names, with
   the raw-close price screen.
+- `data.coverage` -- measures the survivorship gap the free price sources
+  leave. Must be reported alongside every result.
 - `data.quality` -- the gate. Missing rates, price sanity, date continuity,
-  unexplained extreme moves, row-count regressions, and a check that
-  `datekey` really is a filing date.
+  unexplained extreme moves, row-count regressions, and a check that `filed`
+  really is a filing date.
+- `model.splits` -- purged walk-forward with fit/val, val/test, and embargo
+  gaps.
 
 ## Known limitations
 
 - **No market data has ever been loaded.** The data layer is verified against
-  synthetic fixtures only. Real-data verification is pending the Sharadar
-  subscription: delisted-name spot checks (SIVB, BBBY, ATVI, TWTR, VMW),
-  `closeadj` cross-checked against another source, a real restatement, and
-  universe counts over time.
-- No factors, model, backtest, or execution code exists yet.
-- The broker abstraction targets Alpaca paper first. Alpaca's availability to
-  Taiwan residents has not been confirmed with their support team.
+  synthetic fixtures only. No source adapters exist yet, so `usquant sync`
+  refuses to run. Real-data verification still to come: delisted-name spot
+  checks, adjusted prices cross-checked against a second source, a real
+  restatement, universe counts over time, and the coverage ratio.
+- **Survivorship bias is present and unremovable on free data.** See the data
+  sources section. It is measured, not corrected.
+- No factors, backtest, or execution code exists yet.
+- Alpaca is deferred. The first broker implementation will be a local paper
+  simulator, so no account is needed to exercise the full loop.
 
 ## Testing approach
 
