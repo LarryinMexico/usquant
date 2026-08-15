@@ -42,46 +42,47 @@ def cmd_config(_: argparse.Namespace) -> int:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
-    """Mirror the Sharadar tables locally, then run the quality gate."""
+    """Mirror the source tables locally, then run the quality gate."""
+    print(
+        "error: no source adapters are implemented yet.\n"
+        "  Fundamentals will come from SEC EDGAR (free, filing-dated, includes\n"
+        "  companies that later delisted). Prices will come from a Stooq bulk\n"
+        "  download with yfinance as a fallback.\n"
+        "  Until then `usquant check` runs the quality gate over whatever is\n"
+        "  already in the store.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Run the quality gate over the stored tables."""
     from usquant.data import quality, schema
-    from usquant.data.client import NasdaqDataLinkClient, SharadarError
     from usquant.data.store import Store
 
-    paths = cfg.load().paths
-    try:
-        client = NasdaqDataLinkClient()
-    except SharadarError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-
-    store = Store(paths.raw)
+    store = Store(cfg.load().paths.raw)
     keys = args.tables or list(schema.ALL_TABLES)
 
-    previous = {}
+    previous: dict[str, int | None] = {}
     for key in keys:
         table = schema.get(key)
         previous[key] = len(store.read(table)) if store.exists(table) else None
 
-    for key in keys:
-        table = schema.get(key)
-        print(f"syncing {table.name} ...", flush=True)
-        result = store.sync(client, table, full=args.full)
-        scope = "full" if result.was_full_sync else f"since {result.since:%Y-%m-%d}"
-        print(f"  {result.rows_fetched:,} fetched ({scope}), {result.rows_total:,} stored")
-
-    print("\nrunning quality gate ...")
+    print("running quality gate ...")
     reports = []
-    if "sep" in keys:
+    if "prices" in keys:
         reports.append(
             quality.check_prices(
-                store.read(schema.SEP),
+                store.read(schema.PRICES),
                 actions=store.read(schema.ACTIONS) if store.exists(schema.ACTIONS) else None,
-                previous_rows=previous.get("sep"),
+                previous_rows=previous.get("prices"),
             )
         )
-    if "sf1" in keys:
+    if "fundamentals" in keys:
         reports.append(
-            quality.check_fundamentals(store.read(schema.SF1), previous_rows=previous.get("sf1"))
+            quality.check_fundamentals(
+                store.read(schema.FUNDAMENTALS), previous_rows=previous.get("fundamentals")
+            )
         )
 
     failed = False
@@ -102,18 +103,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_config = sub.add_parser("config", help="show the loaded configuration")
     p_config.set_defaults(func=cmd_config)
 
-    p_sync = sub.add_parser("sync", help="mirror Sharadar tables and run the quality gate")
-    p_sync.add_argument(
-        "tables",
-        nargs="*",
-        help="tables to sync (default: all); one or more of sep, sf1, tickers, actions, daily",
+    table_help = (
+        "tables (default: all); one or more of prices, fundamentals, listings, actions, market_cap"
     )
+
+    p_sync = sub.add_parser("sync", help="mirror source tables locally (adapters pending)")
+    p_sync.add_argument("tables", nargs="*", help=table_help)
     p_sync.add_argument(
         "--full",
         action="store_true",
         help="refetch everything, ignoring stored sync state",
     )
     p_sync.set_defaults(func=cmd_sync)
+
+    p_check = sub.add_parser("check", help="run the quality gate over the stored tables")
+    p_check.add_argument("tables", nargs="*", help=table_help)
+    p_check.set_defaults(func=cmd_check)
 
     return parser
 

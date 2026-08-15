@@ -96,7 +96,7 @@ def check_missing_rate(
     explicitly rather than inheriting a blanket rule.
     """
     if frame.empty:
-        return [Finding("missing_rate", Severity.ERROR, f"{table.name} is empty")]
+        return [Finding("missing_rate", Severity.ERROR, f"{table.key} is empty")]
 
     targets = columns if columns is not None else list(table.columns)
     findings = []
@@ -109,14 +109,14 @@ def check_missing_rate(
                 Finding(
                     "missing_rate",
                     Severity.ERROR,
-                    f"{table.name}.{column} is {rate:.1%} null (limit {max_missing:.1%})",
+                    f"{table.key}.{column} is {rate:.1%} null (limit {max_missing:.1%})",
                 )
             )
     return findings
 
 
 def check_date_continuity(
-    sep: pd.DataFrame,
+    prices: pd.DataFrame,
     *,
     max_gap_days: int = 10,
     min_observations: int = 20,
@@ -130,11 +130,11 @@ def check_date_continuity(
     Names are only checked between their own first and last observation, so a
     genuine delisting is not reported as a gap.
     """
-    if sep.empty:
-        return [Finding("date_continuity", Severity.ERROR, "sep is empty")]
+    if prices.empty:
+        return [Finding("date_continuity", Severity.ERROR, "prices table is empty")]
 
     rows = []
-    for ticker, group in sep.sort_values("date").groupby("ticker", observed=True):
+    for ticker, group in prices.sort_values("date").groupby("ticker", observed=True):
         if len(group) < min_observations:
             continue
         gaps = group["date"].diff().dt.days
@@ -159,7 +159,7 @@ def check_date_continuity(
 
 
 def check_extreme_returns(
-    sep: pd.DataFrame,
+    prices: pd.DataFrame,
     actions: pd.DataFrame | None = None,
     *,
     threshold: float = 0.50,
@@ -172,13 +172,13 @@ def check_extreme_returns(
     the rest for inspection. An unexplained move of this size in a mega-cap is
     usually corrupt data.
 
-    Returns are computed on `closeadj`, so a correctly adjusted split should
+    Returns are computed on `close_adj`, so a correctly adjusted split should
     not appear here at all. One that does means the adjustment failed.
     """
-    if sep.empty:
-        return [Finding("extreme_returns", Severity.ERROR, "sep is empty")]
+    if prices.empty:
+        return [Finding("extreme_returns", Severity.ERROR, "prices table is empty")]
 
-    wide = sep.pivot_table(index="date", columns="ticker", values="closeadj").sort_index()
+    wide = prices.pivot_table(index="date", columns="ticker", values="close_adj").sort_index()
     moves = wide.pct_change()
 
     flagged = (
@@ -241,21 +241,21 @@ def check_row_count_drop(
             Finding(
                 "row_count_drop",
                 Severity.ERROR,
-                f"{table.name} shrank {shrink:.1%} ({previous_rows:,} to {len(current):,} rows). "
+                f"{table.key} shrank {shrink:.1%} ({previous_rows:,} to {len(current):,} rows). "
                 f"A partial fetch may have overwritten complete data; re-run with full=True.",
             )
         ]
     return []
 
 
-def check_price_sanity(sep: pd.DataFrame) -> list[Finding]:
+def check_price_sanity(prices: pd.DataFrame) -> list[Finding]:
     """Prices must be positive and ordered: low <= close <= high."""
-    if sep.empty:
-        return [Finding("price_sanity", Severity.ERROR, "sep is empty")]
+    if prices.empty:
+        return [Finding("price_sanity", Severity.ERROR, "prices table is empty")]
 
     findings = []
 
-    nonpositive = sep.loc[sep["close"] <= 0]
+    nonpositive = prices.loc[prices["close"] <= 0]
     if not nonpositive.empty:
         findings.append(
             Finding(
@@ -266,8 +266,10 @@ def check_price_sanity(sep: pd.DataFrame) -> list[Finding]:
             )
         )
 
-    inverted = sep.loc[
-        (sep["low"] > sep["high"]) | (sep["close"] > sep["high"]) | (sep["close"] < sep["low"])
+    inverted = prices.loc[
+        (prices["low"] > prices["high"])
+        | (prices["close"] > prices["high"])
+        | (prices["close"] < prices["low"])
     ]
     if not inverted.empty:
         findings.append(
@@ -286,7 +288,7 @@ def check_price_sanity(sep: pd.DataFrame) -> list[Finding]:
 
 
 def check_prices(
-    sep: pd.DataFrame,
+    prices: pd.DataFrame,
     *,
     actions: pd.DataFrame | None = None,
     previous_rows: int | None = None,
@@ -294,36 +296,39 @@ def check_prices(
     """The standard battery for the price table."""
     report = Report()
     for finding in [
-        *check_missing_rate(sep, schema.SEP, columns=["close", "closeadj", "volume"]),
-        *check_price_sanity(sep),
-        *check_date_continuity(sep),
-        *check_extreme_returns(sep, actions),
-        *check_row_count_drop(sep, previous_rows, schema.SEP),
+        *check_missing_rate(prices, schema.PRICES, columns=["close", "close_adj", "volume"]),
+        *check_price_sanity(prices),
+        *check_date_continuity(prices),
+        *check_extreme_returns(prices, actions),
+        *check_row_count_drop(prices, previous_rows, schema.PRICES),
     ]:
         report.add(finding)
     return report
 
 
-def check_fundamentals(sf1: pd.DataFrame, *, previous_rows: int | None = None) -> Report:
+def check_fundamentals(fundamentals: pd.DataFrame, *, previous_rows: int | None = None) -> Report:
     """The standard battery for fundamentals.
 
-    Includes the assumption check that matters most: `datekey` must lag
-    `reportperiod`. If a provider ever ships them equal, the point-in-time
+    Includes the assumption check that matters most: `filed` must lag
+    `period_end`. If a provider ever ships them equal, the point-in-time
     guarantee in `usquant.data.pit` is void and every backtest built on it is
     contaminated.
     """
     report = Report()
 
     for finding in check_missing_rate(
-        sf1, schema.SF1, columns=["ticker", "datekey", "reportperiod", "dimension"], max_missing=0.0
+        fundamentals,
+        schema.FUNDAMENTALS,
+        columns=["ticker", "filed", "period_end", "form"],
+        max_missing=0.0,
     ):
         report.add(finding)
 
-    for finding in check_row_count_drop(sf1, previous_rows, schema.SF1):
+    for finding in check_row_count_drop(fundamentals, previous_rows, schema.FUNDAMENTALS):
         report.add(finding)
 
-    if not sf1.empty:
-        lag = (sf1["datekey"] - sf1["reportperiod"]).dt.days
+    if not fundamentals.empty:
+        lag = (fundamentals["filed"] - fundamentals["period_end"]).dt.days
         if (lag < 0).any():
             report.add(
                 Finding(
@@ -339,7 +344,7 @@ def check_fundamentals(sf1: pd.DataFrame, *, previous_rows: int | None = None) -
                 Finding(
                     "reporting_lag",
                     Severity.ERROR,
-                    f"median filing lag is {median_lag:.0f} days. `datekey` is expected to be "
+                    f"median filing lag is {median_lag:.0f} days. `filed` is expected to be "
                     f"the filing date, roughly 30-90 days after period end. A near-zero lag "
                     f"means it is not, and every point-in-time guarantee is void.",
                 )

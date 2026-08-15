@@ -23,8 +23,15 @@ universe:
   # the past. This is a subtle lookahead and is enforced in universe.py.
   min_price: 5.0
 
-  # Minimum market capitalisation in USD, from SHARADAR/DAILY.
-  min_market_cap: 300_000_000
+  # Minimum market capitalisation in USD.
+  #
+  # Set high deliberately. Free price data does not cover delisted companies,
+  # so some survivorship bias is unavoidable here (see coverage.py, which
+  # measures it). That bias is worst among small caps, where delisting usually
+  # means bankruptcy and a total loss that the backtest never sees. Among large
+  # caps most disappearances are acquisitions at a premium, so omitting them
+  # understates returns -- an error in the conservative direction.
+  min_market_cap: 2_000_000_000
 
   # Minimum median dollar volume over the trailing window, in USD.
   min_dollar_volume: 5_000_000

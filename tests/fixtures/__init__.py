@@ -1,9 +1,12 @@
-"""Synthetic Sharadar data for tests.
+"""Synthetic data for tests, in the canonical schema.
 
 Deliberately small and hand-checkable. The point is not to look like the real
 market -- it is to encode specific situations whose correct handling we can
-assert exactly: a filing that arrives six weeks after period end, a restated
-figure, a stock split, a delisting.
+assert exactly: a filing that arrives six weeks after period end, a
+restatement, a stock split, a delisting.
+
+Because these build canonical frames rather than any vendor's shape, the tests
+they feed keep working when a source is swapped.
 """
 
 from __future__ import annotations
@@ -11,11 +14,11 @@ from __future__ import annotations
 import pandas as pd
 
 
-def sep(rows: list[dict]) -> pd.DataFrame:
-    """Build a SHARADAR/SEP frame from partial rows.
+def prices(rows: list[dict]) -> pd.DataFrame:
+    """Build a PRICES frame from partial rows.
 
-    Defaults fill the columns a test is not asserting on. `closeadj` defaults
-    to `close`, which is correct for a name with no splits or dividends.
+    `close_adj` defaults to `close`, which is correct for a name that has paid
+    no dividend and never split.
     """
     out = []
     for row in rows:
@@ -28,114 +31,102 @@ def sep(rows: list[dict]) -> pd.DataFrame:
                 "high": row.get("high", close),
                 "low": row.get("low", close),
                 "close": close,
+                "close_adj": row.get("close_adj", close),
                 "volume": row.get("volume", 1_000_000.0),
-                "closeadj": row.get("closeadj", close),
-                "closeunadj": row.get("closeunadj", close),
-                "lastupdated": pd.Timestamp(row.get("lastupdated", row["date"])),
+                "source": row.get("source", "test"),
             }
         )
     return pd.DataFrame(out)
 
 
-def sf1(rows: list[dict]) -> pd.DataFrame:
-    """Build a SHARADAR/SF1 frame.
+def fundamentals(rows: list[dict]) -> pd.DataFrame:
+    """Build a FUNDAMENTALS frame.
 
-    `dimension` defaults to ARQ (as reported, never restated), which is the
-    only dimension safe for backtesting.
+    `filed` is required and has no default: the whole point of this table is
+    that a filing date is a distinct fact from a period end, and a fixture that
+    let them silently coincide would quietly disarm the point-in-time tests.
     """
     out = []
-    for row in rows:
-        reportperiod = pd.Timestamp(row["reportperiod"])
+    for index, row in enumerate(rows):
+        period_end = pd.Timestamp(row["period_end"])
         out.append(
             {
                 "ticker": row["ticker"],
-                "dimension": row.get("dimension", "ARQ"),
-                "calendardate": pd.Timestamp(row.get("calendardate", reportperiod)),
-                "datekey": pd.Timestamp(row["datekey"]),
-                "reportperiod": reportperiod,
-                "lastupdated": pd.Timestamp(row.get("lastupdated", row["datekey"])),
+                "cik": row.get("cik", f"{1000 + index:010d}"),
+                "period_end": period_end,
+                "filed": pd.Timestamp(row["filed"]),
+                "fiscal_period": row.get("fiscal_period", "Q1"),
+                "form": row.get("form", "10-Q"),
+                "accession": row.get("accession", f"0000000000-00-{index:06d}"),
                 "revenue": row.get("revenue", 1_000.0),
-                "netinc": row.get("netinc", 100.0),
-                "eps": row.get("eps", 1.0),
+                "net_income": row.get("net_income", 100.0),
                 "equity": row.get("equity", 5_000.0),
                 "assets": row.get("assets", 10_000.0),
                 "liabilities": row.get("liabilities", 5_000.0),
-                "ncfo": row.get("ncfo", 200.0),
+                "operating_cash_flow": row.get("operating_cash_flow", 200.0),
                 "capex": row.get("capex", -50.0),
-                "gp": row.get("gp", 400.0),
-                "ebit": row.get("ebit", 150.0),
-                "sharesbas": row.get("sharesbas", 1_000.0),
+                "gross_profit": row.get("gross_profit", 400.0),
+                "shares_diluted": row.get("shares_diluted", 1_000.0),
             }
         )
     return pd.DataFrame(out)
 
 
-def tickers(rows: list[dict]) -> pd.DataFrame:
-    """Build a SHARADAR/TICKERS frame.
+def listings(rows: list[dict]) -> pd.DataFrame:
+    """Build a LISTINGS frame.
 
-    `lastpricedate` in the past with `isdelisted='Y'` is how a delisted name is
-    represented. Such names must remain in the historical universe on every
-    date they were genuinely tradable.
+    A `last_date` in the past with `is_delisted='Y'` represents a delisted
+    name. Such names must remain in the historical universe on every date they
+    were genuinely tradable.
     """
     out = []
     for index, row in enumerate(rows):
         out.append(
             {
-                "table": row.get("table", "SEP"),
-                "permaticker": row.get("permaticker", 100_000 + index),
                 "ticker": row["ticker"],
+                "cik": row.get("cik", f"{1000 + index:010d}"),
                 "name": row.get("name", f"{row['ticker']} Inc"),
                 "exchange": row.get("exchange", "NASDAQ"),
-                "isdelisted": row.get("isdelisted", "N"),
                 "category": row.get("category", "Domestic Common Stock"),
                 "sector": row.get("sector", "Technology"),
                 "industry": row.get("industry", "Software"),
-                "siccode": row.get("siccode", "7372"),
-                "firstpricedate": pd.Timestamp(row.get("firstpricedate", "2000-01-03")),
-                "lastpricedate": pd.Timestamp(row.get("lastpricedate", "2030-01-01")),
-                "firstquarter": pd.Timestamp(row.get("firstquarter", "2000-03-31")),
-                "lastquarter": pd.Timestamp(row.get("lastquarter", "2030-01-01")),
+                "first_date": pd.Timestamp(row.get("first_date", "2000-01-03")),
+                "last_date": pd.Timestamp(row.get("last_date", "2030-01-01")),
+                "is_delisted": row.get("is_delisted", "N"),
             }
         )
     return pd.DataFrame(out)
 
 
 def actions(rows: list[dict]) -> pd.DataFrame:
-    out = []
-    for row in rows:
-        out.append(
+    return pd.DataFrame(
+        [
             {
                 "date": pd.Timestamp(row["date"]),
+                "ticker": row["ticker"],
                 "action": row["action"],
-                "ticker": row["ticker"],
-                "name": row.get("name", f"{row['ticker']} Inc"),
                 "value": row.get("value", float("nan")),
-                "contraticker": row.get("contraticker", ""),
-                "contraname": row.get("contraname", ""),
             }
-        )
-    return pd.DataFrame(out)
+            for row in rows
+        ]
+    )
 
 
-def daily(rows: list[dict]) -> pd.DataFrame:
-    out = []
-    for row in rows:
-        out.append(
+def market_cap(rows: list[dict]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
             {
                 "ticker": row["ticker"],
                 "date": pd.Timestamp(row["date"]),
-                "lastupdated": pd.Timestamp(row.get("lastupdated", row["date"])),
-                "marketcap": row.get("marketcap", 1_000_000_000.0),
-                "ev": row.get("ev", 1_100_000_000.0),
-                "pb": row.get("pb", 3.0),
-                "pe": row.get("pe", 20.0),
-                "ps": row.get("ps", 5.0),
+                "market_cap": row.get("market_cap", 1_000_000_000.0),
+                "shares_outstanding": row.get("shares_outstanding", 10_000_000.0),
             }
-        )
-    return pd.DataFrame(out)
+            for row in rows
+        ]
+    )
 
 
-def daily_series(
+def price_series(
     ticker: str,
     start: str,
     periods: int,
@@ -144,13 +135,12 @@ def daily_series(
     volume: float = 1_000_000.0,
     freq: str = "B",
 ) -> list[dict]:
-    """A flat price series, as raw row dicts for `sep`.
+    """A flat price series, as raw row dicts for `prices`.
 
     Useful when a test needs a name to satisfy a history-length or
     dollar-volume threshold without caring about the path.
     """
-    dates = pd.date_range(start, periods=periods, freq=freq)
     return [
-        {"ticker": ticker, "date": d, "close": close, "closeadj": close, "volume": volume}
-        for d in dates
+        {"ticker": ticker, "date": d, "close": close, "close_adj": close, "volume": volume}
+        for d in pd.date_range(start, periods=periods, freq=freq)
     ]

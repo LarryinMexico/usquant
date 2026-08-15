@@ -5,7 +5,7 @@ Two properties matter most and each has a dedicated test:
 - A company that later delisted must appear in the universe on the dates it
   actually traded (`test_delisted_name_is_present_while_it_traded`).
 - Price screens must read the raw close, not the adjusted one
-  (`test_price_screen_uses_raw_close_not_closeadj`).
+  (`test_price_screen_uses_raw_close_not_close_adj`).
 """
 
 from __future__ import annotations
@@ -47,110 +47,110 @@ def test_delisted_name_is_present_while_it_traded(config):
     a 2020 decision date it was an ordinary listed company and must be
     selectable. Excluding it because it no longer exists is the bias that
     roughly halved CAGR in published comparisons."""
-    tickers = fixtures.tickers(
+    listings = fixtures.listings(
         [
-            {"ticker": "LIVE", "firstpricedate": "2015-01-02", "lastpricedate": "2030-01-01"},
+            {"ticker": "LIVE", "first_date": "2015-01-02", "last_date": "2030-01-01"},
             {
                 "ticker": "BUST",
-                "firstpricedate": "2015-01-02",
-                "lastpricedate": "2021-06-30",
-                "isdelisted": "Y",
+                "first_date": "2015-01-02",
+                "last_date": "2021-06-30",
+                "is_delisted": "Y",
             },
         ]
     )
-    sep = fixtures.sep(
-        fixtures.daily_series("LIVE", "2020-01-01", 60)
-        + fixtures.daily_series("BUST", "2020-01-01", 60)
+    prices = fixtures.prices(
+        fixtures.price_series("LIVE", "2020-01-01", 60)
+        + fixtures.price_series("BUST", "2020-01-01", 60)
     )
 
     result = universe.investable_on(
-        "2020-02-28", tickers=tickers, sep=sep, daily=None, config=config
+        "2020-02-28", listings=listings, prices=prices, market_cap=None, config=config
     )
     assert "BUST" in result
 
 
 def test_delisted_name_is_absent_after_it_stopped_trading(config):
-    tickers = fixtures.tickers(
-        [{"ticker": "BUST", "firstpricedate": "2015-01-02", "lastpricedate": "2021-06-30"}]
+    listings = fixtures.listings(
+        [{"ticker": "BUST", "first_date": "2015-01-02", "last_date": "2021-06-30"}]
     )
-    sep = fixtures.sep(fixtures.daily_series("BUST", "2021-01-01", 200))
+    prices = fixtures.prices(fixtures.price_series("BUST", "2021-01-01", 200))
 
     assert "BUST" not in universe.investable_on(
-        "2021-09-30", tickers=tickers, sep=sep, daily=None, config=config
+        "2021-09-30", listings=listings, prices=prices, market_cap=None, config=config
     )
 
 
 def test_name_is_absent_before_it_listed(config):
-    tickers = fixtures.tickers([{"ticker": "IPO", "firstpricedate": "2021-03-01"}])
-    sep = fixtures.sep(fixtures.daily_series("IPO", "2021-03-01", 60))
+    listings = fixtures.listings([{"ticker": "IPO", "first_date": "2021-03-01"}])
+    prices = fixtures.prices(fixtures.price_series("IPO", "2021-03-01", 60))
 
     assert universe.investable_on(
-        "2021-01-31", tickers=tickers, sep=sep, daily=None, config=config
+        "2021-01-31", listings=listings, prices=prices, market_cap=None, config=config
     ).empty
 
 
 def test_imminent_delisting_is_excluded(config):
     """Not a survivorship filter: it only avoids opening a position days before
     a delisting already scheduled."""
-    tickers = fixtures.tickers(
-        [{"ticker": "GONE", "firstpricedate": "2015-01-02", "lastpricedate": "2021-07-02"}]
+    listings = fixtures.listings(
+        [{"ticker": "GONE", "first_date": "2015-01-02", "last_date": "2021-07-02"}]
     )
-    sep = fixtures.sep(fixtures.daily_series("GONE", "2021-01-01", 130))
+    prices = fixtures.prices(fixtures.price_series("GONE", "2021-01-01", 130))
     tight = tighten(config, exclude_if_delisting_within_days=5)
 
     assert "GONE" not in universe.investable_on(
-        "2021-06-30", tickers=tickers, sep=sep, daily=None, config=tight
+        "2021-06-30", listings=listings, prices=prices, market_cap=None, config=tight
     )
     # Two months earlier the delisting is not imminent, so it stays investable.
     assert "GONE" in universe.investable_on(
-        "2021-04-30", tickers=tickers, sep=sep, daily=None, config=tight
+        "2021-04-30", listings=listings, prices=prices, market_cap=None, config=tight
     )
 
 
-# ─── The closeadj / close distinction ─────────────────────────────────────────
+# ─── The close_adj / close distinction ─────────────────────────────────────────
 
 
-def test_price_screen_uses_raw_close_not_closeadj(config):
+def test_price_screen_uses_raw_close_not_close_adj(config):
     """SPLIT traded at $80 throughout 2020, then split 20:1 later, so its
-    historical `closeadj` is $4. A $5 screen reading `closeadj` would wrongly
+    historical `close_adj` is $4. A $5 screen reading `close_adj` would wrongly
     drop a name that never traded below $5 -- applying a future adjustment
     factor to the past."""
-    tickers = fixtures.tickers([{"ticker": "SPLIT"}])
-    sep = fixtures.sep(
+    listings = fixtures.listings([{"ticker": "SPLIT"}])
+    prices = fixtures.prices(
         [
-            {"ticker": "SPLIT", "date": d, "close": 80.0, "closeadj": 4.0}
+            {"ticker": "SPLIT", "date": d, "close": 80.0, "close_adj": 4.0}
             for d in pd.date_range("2020-01-01", periods=60, freq="B")
         ]
     )
 
     result = universe.investable_on(
         "2020-03-24",
-        tickers=tickers,
-        sep=sep,
-        daily=None,
+        listings=listings,
+        prices=prices,
+        market_cap=None,
         config=tighten(config, min_price=5.0),
     )
     assert "SPLIT" in result, (
-        "the $5 price screen read closeadj instead of the raw close, dropping a stock that "
+        "the $5 price screen read close_adj instead of the raw close, dropping a stock that "
         "traded at $80 at the time"
     )
 
 
 def test_price_screen_still_excludes_genuine_penny_stocks(config):
     """Complement to the test above: the screen must remain effective."""
-    tickers = fixtures.tickers([{"ticker": "PENNY"}])
-    sep = fixtures.sep(
+    listings = fixtures.listings([{"ticker": "PENNY"}])
+    prices = fixtures.prices(
         [
-            {"ticker": "PENNY", "date": d, "close": 2.0, "closeadj": 2.0}
+            {"ticker": "PENNY", "date": d, "close": 2.0, "close_adj": 2.0}
             for d in pd.date_range("2020-01-01", periods=60, freq="B")
         ]
     )
 
     assert "PENNY" not in universe.investable_on(
         "2020-03-24",
-        tickers=tickers,
-        sep=sep,
-        daily=None,
+        listings=listings,
+        prices=prices,
+        market_cap=None,
         config=tighten(config, min_price=5.0),
     )
 
@@ -158,40 +158,48 @@ def test_price_screen_still_excludes_genuine_penny_stocks(config):
 def test_returns_use_adjusted_prices():
     """A 2:1 split with no economic change must produce a zero return, not
     -50%. The previous project booked every such gap as a loss."""
-    sep = fixtures.sep(
+    prices = fixtures.prices(
         [
-            {"ticker": "AAA", "date": "2020-01-02", "close": 100.0, "closeadj": 50.0},
+            {"ticker": "AAA", "date": "2020-01-02", "close": 100.0, "close_adj": 50.0},
             # Split occurs: raw price halves, adjusted price does not move.
-            {"ticker": "AAA", "date": "2020-01-03", "close": 50.0, "closeadj": 50.0},
+            {"ticker": "AAA", "date": "2020-01-03", "close": 50.0, "close_adj": 50.0},
         ]
     )
-    result = universe.returns(sep)
+    result = universe.returns(prices)
     assert result["AAA"].iloc[-1] == pytest.approx(0.0)
 
 
 def test_dollar_volume_uses_raw_price():
     """Traded value is the cash that actually changed hands."""
-    sep = fixtures.sep(
-        [{"ticker": "AAA", "date": "2020-01-02", "close": 80.0, "closeadj": 4.0, "volume": 1_000.0}]
+    prices = fixtures.prices(
+        [
+            {
+                "ticker": "AAA",
+                "date": "2020-01-02",
+                "close": 80.0,
+                "close_adj": 4.0,
+                "volume": 1_000.0,
+            }
+        ]
     )
-    assert universe.dollar_volume(sep)["AAA"].iloc[0] == pytest.approx(80_000.0)
+    assert universe.dollar_volume(prices)["AAA"].iloc[0] == pytest.approx(80_000.0)
 
 
 # ─── Remaining screens ────────────────────────────────────────────────────────
 
 
 def test_history_length_screen(config):
-    tickers = fixtures.tickers([{"ticker": "NEW"}, {"ticker": "OLD"}])
-    sep = fixtures.sep(
-        fixtures.daily_series("NEW", "2020-01-01", 10)
-        + fixtures.daily_series("OLD", "2019-01-01", 300)
+    listings = fixtures.listings([{"ticker": "NEW"}, {"ticker": "OLD"}])
+    prices = fixtures.prices(
+        fixtures.price_series("NEW", "2020-01-01", 10)
+        + fixtures.price_series("OLD", "2019-01-01", 300)
     )
 
     result = universe.investable_on(
         "2020-01-14",
-        tickers=tickers,
-        sep=sep,
-        daily=None,
+        listings=listings,
+        prices=prices,
+        market_cap=None,
         config=tighten(config, min_history_days=252),
     )
     assert list(result) == ["OLD"]
@@ -199,38 +207,38 @@ def test_history_length_screen(config):
 
 def test_dollar_volume_screen_uses_median_not_mean(config):
     """A single spike day must not qualify an otherwise untradable name."""
-    tickers = fixtures.tickers([{"ticker": "THIN"}])
-    rows = fixtures.daily_series("THIN", "2020-01-01", 60, close=10.0, volume=1_000.0)
+    listings = fixtures.listings([{"ticker": "THIN"}])
+    rows = fixtures.price_series("THIN", "2020-01-01", 60, close=10.0, volume=1_000.0)
     rows[-1] = {**rows[-1], "volume": 100_000_000.0}  # one enormous day
-    sep = fixtures.sep(rows)
+    prices = fixtures.prices(rows)
 
     assert "THIN" not in universe.investable_on(
         "2020-03-24",
-        tickers=tickers,
-        sep=sep,
-        daily=None,
+        listings=listings,
+        prices=prices,
+        market_cap=None,
         config=tighten(config, min_dollar_volume=5_000_000.0),
     )
 
 
 def test_market_cap_screen(config):
-    tickers = fixtures.tickers([{"ticker": "BIG"}, {"ticker": "SMALL"}])
-    sep = fixtures.sep(
-        fixtures.daily_series("BIG", "2020-01-01", 60)
-        + fixtures.daily_series("SMALL", "2020-01-01", 60)
+    listings = fixtures.listings([{"ticker": "BIG"}, {"ticker": "SMALL"}])
+    prices = fixtures.prices(
+        fixtures.price_series("BIG", "2020-01-01", 60)
+        + fixtures.price_series("SMALL", "2020-01-01", 60)
     )
-    daily = fixtures.daily(
+    market_cap = fixtures.market_cap(
         [
-            {"ticker": "BIG", "date": "2020-03-24", "marketcap": 5_000_000_000.0},
-            {"ticker": "SMALL", "date": "2020-03-24", "marketcap": 50_000_000.0},
+            {"ticker": "BIG", "date": "2020-03-24", "market_cap": 5_000_000_000.0},
+            {"ticker": "SMALL", "date": "2020-03-24", "market_cap": 50_000_000.0},
         ]
     )
 
     result = universe.investable_on(
         "2020-03-24",
-        tickers=tickers,
-        sep=sep,
-        daily=daily,
+        listings=listings,
+        prices=prices,
+        market_cap=market_cap,
         config=tighten(config, min_market_cap=300_000_000.0),
     )
     assert list(result) == ["BIG"]
@@ -238,63 +246,63 @@ def test_market_cap_screen(config):
 
 def test_market_cap_screen_ignores_future_values(config):
     """A cap recorded after the decision date must not be consulted."""
-    tickers = fixtures.tickers([{"ticker": "AAA"}])
-    sep = fixtures.sep(fixtures.daily_series("AAA", "2020-01-01", 60))
-    daily = fixtures.daily(
+    listings = fixtures.listings([{"ticker": "AAA"}])
+    prices = fixtures.prices(fixtures.price_series("AAA", "2020-01-01", 60))
+    market_cap = fixtures.market_cap(
         [
-            {"ticker": "AAA", "date": "2020-02-03", "marketcap": 50_000_000.0},
+            {"ticker": "AAA", "date": "2020-02-03", "market_cap": 50_000_000.0},
             # Only knowable later; must not rescue the name on 2020-02-28.
-            {"ticker": "AAA", "date": "2020-06-01", "marketcap": 9_000_000_000.0},
+            {"ticker": "AAA", "date": "2020-06-01", "market_cap": 9_000_000_000.0},
         ]
     )
 
     assert "AAA" not in universe.investable_on(
         "2020-02-28",
-        tickers=tickers,
-        sep=sep,
-        daily=daily,
+        listings=listings,
+        prices=prices,
+        market_cap=market_cap,
         config=tighten(config, min_market_cap=300_000_000.0),
     )
 
 
 def test_category_and_exchange_screens(config):
-    tickers = fixtures.tickers(
+    listings = fixtures.listings(
         [
             {"ticker": "COMMON", "category": "Domestic Common Stock", "exchange": "NASDAQ"},
             {"ticker": "ADR", "category": "ADR Common Stock", "exchange": "NASDAQ"},
             {"ticker": "OTC", "category": "Domestic Common Stock", "exchange": "OTC"},
         ]
     )
-    sep = fixtures.sep(
-        fixtures.daily_series("COMMON", "2020-01-01", 60)
-        + fixtures.daily_series("ADR", "2020-01-01", 60)
-        + fixtures.daily_series("OTC", "2020-01-01", 60)
+    prices = fixtures.prices(
+        fixtures.price_series("COMMON", "2020-01-01", 60)
+        + fixtures.price_series("ADR", "2020-01-01", 60)
+        + fixtures.price_series("OTC", "2020-01-01", 60)
     )
 
     result = universe.investable_on(
-        "2020-03-24", tickers=tickers, sep=sep, daily=None, config=config
+        "2020-03-24", listings=listings, prices=prices, market_cap=None, config=config
     )
     assert list(result) == ["COMMON"]
 
 
 def test_build_history_tracks_membership_changes(config):
     """Membership should change over time as names list and delist."""
-    tickers = fixtures.tickers(
+    listings = fixtures.listings(
         [
-            {"ticker": "OLD", "firstpricedate": "2019-01-02", "lastpricedate": "2020-06-30"},
-            {"ticker": "NEW", "firstpricedate": "2020-07-01", "lastpricedate": "2030-01-01"},
+            {"ticker": "OLD", "first_date": "2019-01-02", "last_date": "2020-06-30"},
+            {"ticker": "NEW", "first_date": "2020-07-01", "last_date": "2030-01-01"},
         ]
     )
-    sep = fixtures.sep(
-        fixtures.daily_series("OLD", "2019-01-02", 400)
-        + fixtures.daily_series("NEW", "2020-07-01", 200)
+    prices = fixtures.prices(
+        fixtures.price_series("OLD", "2019-01-02", 400)
+        + fixtures.price_series("NEW", "2020-07-01", 200)
     )
 
     history = universe.build_history(
         pd.to_datetime(["2020-03-31", "2020-12-31"]),
-        tickers=tickers,
-        sep=sep,
-        daily=None,
+        listings=listings,
+        prices=prices,
+        market_cap=None,
         config=config,
     )
 

@@ -1,12 +1,13 @@
-"""Local mirror of the Sharadar tables.
+"""Local mirror of the canonical tables.
 
-Parquet on disk, queried through DuckDB. Single machine, no service to operate,
-and the files are reproducible from the API so they are never committed.
+Parquet on disk, queried through DuckDB. Single machine, no service to
+operate, and the files are reproducible from their sources so they are never
+committed.
 
-Sync is incremental via `lastupdated`, which picks up both new rows and
-upstream restatements of old ones. Restated rows replace their predecessors in
-storage; this does not affect point-in-time correctness, which is enforced at
-query time by `datekey` (see `usquant.data.pit`).
+Sync is incremental where a table has a version column, which picks up both
+new rows and upstream corrections. Storage keeps the newest version of a row;
+this does not affect point-in-time correctness, which is enforced at query
+time by `filed` (see `usquant.data.pit`).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pathlib import Path
 import pandas as pd
 
 from usquant.data import schema
-from usquant.data.client import SharadarClient, coerce, deduplicate
+from usquant.data.source import Source, coerce, deduplicate, empty
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +36,7 @@ class SyncResult:
 
 
 class Store:
-    """Parquet-backed store for the Sharadar tables."""
+    """Parquet-backed store for the canonical tables."""
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -44,7 +45,7 @@ class Store:
     # ─── Layout ───────────────────────────────────────────────────────────────
 
     def path_for(self, table: schema.Table) -> Path:
-        return self.root / f"{_slug(table)}.parquet"
+        return self.root / f"{table.key}.parquet"
 
     def _meta_path(self) -> Path:
         return self.root / "sync_state.json"
@@ -65,10 +66,10 @@ class Store:
         tmp.replace(self._meta_path())
 
     def last_synced(self, table: schema.Table) -> pd.Timestamp | None:
-        entry = self._read_state().get(_slug(table))
-        if not entry or not entry.get("max_lastupdated"):
+        entry = self._read_state().get(table.key)
+        if not entry or not entry.get("max_version"):
             return None
-        return pd.Timestamp(entry["max_lastupdated"])
+        return pd.Timestamp(entry["max_version"])
 
     # ─── Read ─────────────────────────────────────────────────────────────────
 
@@ -76,7 +77,7 @@ class Store:
         """Return the stored table, or an empty conforming frame if unsynced."""
         path = self.path_for(table)
         if not path.exists():
-            return coerce(pd.DataFrame(columns=list(table.columns)), table)
+            return empty(table)
         return coerce(pd.read_parquet(path), table)
 
     def exists(self, table: schema.Table) -> bool:
@@ -86,7 +87,7 @@ class Store:
 
     def sync(
         self,
-        client: SharadarClient,
+        source: Source,
         table: schema.Table,
         *,
         full: bool = False,
@@ -94,7 +95,7 @@ class Store:
         """Fetch and merge `table` into the store.
 
         Args:
-            client: Source of rows.
+            source: Where rows come from.
             table: Which table.
             full: Ignore stored sync state and refetch everything. Needed after
                 a schema change, or to repair a store of uncertain provenance.
@@ -104,13 +105,13 @@ class Store:
         """
         since = None if (full or not table.incremental) else self.last_synced(table)
 
-        # Overlap by a day. `lastupdated` has date granularity, so a strict
-        # `>= last_seen` boundary can drop rows updated later on the same day
+        # Overlap by a day. Version stamps have date granularity, so a strict
+        # `>= last_seen` boundary can drop rows changed later on the same day
         # as the previous sync.
         if since is not None:
             since = since - pd.Timedelta(days=1)
 
-        fetched = client.fetch(table, since=since)
+        fetched = source.fetch(table, since=since)
         fetched = coerce(fetched, table)
 
         if since is None:
@@ -127,16 +128,16 @@ class Store:
         merged.to_parquet(self.path_for(table), index=False)
 
         state = self._read_state()
-        state[_slug(table)] = {
-            "table": table.name,
+        state[table.key] = {
+            "table": table.key,
             "rows": len(merged),
-            "max_lastupdated": _max_lastupdated(merged),
+            "max_version": _max_version(merged, table),
             "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         self._write_state(state)
 
         return SyncResult(
-            table=table.name,
+            table=table.key,
             rows_fetched=len(fetched),
             rows_total=len(merged),
             since=since,
@@ -147,10 +148,10 @@ class Store:
         out = deduplicate(coerce(frame, table), table)
         out.to_parquet(self.path_for(table), index=False)
         state = self._read_state()
-        state[_slug(table)] = {
-            "table": table.name,
+        state[table.key] = {
+            "table": table.key,
             "rows": len(out),
-            "max_lastupdated": _max_lastupdated(out),
+            "max_version": _max_version(out, table),
             "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         self._write_state(state)
@@ -179,12 +180,10 @@ class Store:
             conn.close()
 
 
-def _slug(table: schema.Table) -> str:
-    return table.name.split("/")[-1].lower()
-
-
-def _max_lastupdated(frame: pd.DataFrame) -> str | None:
-    if "lastupdated" not in frame.columns or frame.empty:
+def _max_version(frame: pd.DataFrame, table: schema.Table) -> str | None:
+    """The newest version stamp in a frame, or None if the table has none."""
+    version = table.version_column
+    if not version or version not in frame.columns or frame.empty:
         return None
-    value = frame["lastupdated"].max()
+    value = frame[version].max()
     return None if pd.isna(value) else pd.Timestamp(value).strftime("%Y-%m-%d")
