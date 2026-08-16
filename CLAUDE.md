@@ -79,9 +79,23 @@ one respect -- it is the primary record. Every company that ever filed is
 present, including ones that later delisted, and each filing carries its own
 filing date.
 
-**Prices: Stooq bulk download, with yfinance as a fallback.** This is where
-free hurts. No free source carries clean price history for delisted companies.
-Yahoo removes them; bulk archives are patchy.
+**Prices: yfinance, with an optional Stooq bulk archive.** This is where free
+hurts, and the damage was measured rather than assumed. Of six companies that
+genuinely traded and then stopped -- SIVB, ATVI, TWTR, VMW, FRC, BBBY -- Yahoo
+returns **nothing at all for five**.
+
+Stooq's per-symbol CSV endpoint now serves a JavaScript proof-of-work challenge
+and is unusable from a plain client; its bulk archive is CAPTCHA-gated but can
+be downloaded by hand and read by `sources/stooq.py`. yfinance is therefore the
+working source, and the only one that supplies dividend-adjusted prices.
+
+**A second hazard, worse than absence: ticker reuse.** The sixth name, BBBY,
+came back with 1,409 rows and no gap wider than a holiday weekend -- because
+the symbol passed from Bed Bath & Beyond (bankrupt May 2023, trading at
+pennies) to Beyond Inc, which trades around $15. One continuous series, two
+unrelated companies, nothing in the prices to reveal it. `quality.check_ticker_reuse`
+detects this from the listing register, where each company keeps its own CIK
+and active window.
 
 **The consequence, stated plainly: some survivorship bias is unavoidable, so
 backtest returns are biased upward by an amount we can bound but not remove.**

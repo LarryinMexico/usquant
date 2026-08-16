@@ -195,3 +195,53 @@ def test_detects_filed_that_is_not_a_filing_date():
     report = quality.check_fundamentals(frame)
     assert not report.ok
     assert any("point-in-time guarantee is void" in f.message for f in report.errors)
+
+
+# ─── Ticker reuse ─────────────────────────────────────────────────────────────
+
+
+def test_detects_a_reused_ticker():
+    """The BBBY case. Bed Bath & Beyond went bankrupt in May 2023; the symbol
+    passed to Beyond Inc, and price sources serve one unbroken series across
+    both. Nothing in the prices reveals it -- only the listing register, where
+    the two companies keep separate CIKs and non-overlapping windows."""
+    listings = fixtures.listings(
+        [
+            {
+                "ticker": "BBBY",
+                "cik": "0000886158",
+                "name": "BED BATH & BEYOND INC",
+                "first_date": "2000-01-03",
+                "last_date": "2023-05-01",
+                "is_delisted": "Y",
+            },
+            {
+                "ticker": "BBBY",
+                "cik": "0001130713",
+                "name": "Beyond, Inc.",
+                "first_date": "2023-11-01",
+                "last_date": "2030-01-01",
+            },
+        ]
+    )
+
+    report = quality.check_listings(listings)
+    assert not report.ok
+    assert any("more than one company" in f.message for f in report.errors)
+
+
+def test_a_ticker_held_by_one_company_is_not_flagged():
+    listings = fixtures.listings([{"ticker": "AAPL"}, {"ticker": "MSFT"}])
+    assert quality.check_listings(listings).ok
+
+
+def test_unresolved_tickers_do_not_collide():
+    """Delisted names the SEC mapping cannot resolve carry an empty ticker.
+    Several sharing that blank must not read as one reused symbol."""
+    listings = fixtures.listings(
+        [
+            {"ticker": "", "cik": "0000000001", "name": "GONE ONE"},
+            {"ticker": "", "cik": "0000000002", "name": "GONE TWO"},
+        ]
+    )
+    assert quality.check_listings(listings).ok

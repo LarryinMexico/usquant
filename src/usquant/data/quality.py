@@ -284,6 +284,62 @@ def check_price_sanity(prices: pd.DataFrame) -> list[Finding]:
     return findings
 
 
+def check_ticker_reuse(listings: pd.DataFrame) -> list[Finding]:
+    """Flag tickers held by more than one company over time.
+
+    Delisted symbols get reassigned, and price sources present the result as
+    one continuous series. BBBY is the live example: Bed Bath & Beyond went
+    bankrupt in May 2023 trading at pennies, the symbol passed to Beyond Inc,
+    and Yahoo now serves a single unbroken series from 2021 to today with no
+    gap larger than a holiday weekend. Around $15 in late 2023 -- which is
+    Beyond, not Bed Bath.
+
+    Nothing about that series looks wrong. A momentum factor reads a phantom
+    move, a value factor joins one company's fundamentals to another's price,
+    and no downstream check notices, because the data is internally consistent.
+    It is simply about two different companies.
+
+    Detection needs the listing register, where each company keeps its own CIK
+    and its own active window. A ticker mapped to two CIKs whose windows do not
+    overlap has been reused; the price series for it must be split at the
+    handover or the symbol dropped.
+    """
+    if listings.empty:
+        return []
+
+    _require(listings, {"ticker", "cik", "first_date", "last_date"}, "listings")
+
+    named = listings.loc[listings["ticker"].astype(str).str.len() > 0]
+    counts = named.groupby("ticker")["cik"].nunique()
+    reused = counts.loc[counts > 1]
+    if reused.empty:
+        return []
+
+    detail = (
+        named.loc[
+            named["ticker"].isin(reused.index), ["ticker", "cik", "name", "first_date", "last_date"]
+        ]
+        .sort_values(["ticker", "first_date"])
+        .reset_index(drop=True)
+    )
+    return [
+        Finding(
+            "ticker_reuse",
+            Severity.ERROR,
+            f"{len(reused)} tickers map to more than one company over time "
+            f"(e.g. {reused.index[0]}). A price series for a reused symbol splices two "
+            f"unrelated companies together with no visible discontinuity.",
+            detail,
+        )
+    ]
+
+
+def _require(frame: pd.DataFrame, needed: set[str], name: str) -> None:
+    missing = needed - set(frame.columns)
+    if missing:
+        raise ValueError(f"{name} is missing columns {sorted(missing)}")
+
+
 # ─── Composite ────────────────────────────────────────────────────────────────
 
 
@@ -302,6 +358,14 @@ def check_prices(
         *check_extreme_returns(prices, actions),
         *check_row_count_drop(prices, previous_rows, schema.PRICES),
     ]:
+        report.add(finding)
+    return report
+
+
+def check_listings(listings: pd.DataFrame) -> Report:
+    """The standard battery for the listing register."""
+    report = Report()
+    for finding in check_ticker_reuse(listings):
         report.add(finding)
     return report
 

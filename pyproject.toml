@@ -18,7 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 # Data providers. Kept separate so the core package imports without them.
 data = [
-    "nasdaq-data-link>=1.0.4",
+    "yfinance>=0.2.40",
 ]
 # Modelling stack. Not needed for the data layer.
 model = [
