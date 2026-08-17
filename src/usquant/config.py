@@ -89,6 +89,7 @@ class CostConfig:
     finra_taf_per_share: float
     finra_taf_cap: float
     half_spread_bps: dict[str, float]
+    liquidity_tier_dollar_volume: dict[str, float]
     impact_bps_per_pct_adv: float
 
     def __post_init__(self) -> None:
@@ -98,6 +99,37 @@ class CostConfig:
             raise ConfigError(f"costs.half_spread_bps missing tiers: {sorted(missing)}")
         if any(v < 0 for v in self.half_spread_bps.values()):
             raise ConfigError("costs.half_spread_bps values must be non-negative")
+
+        # `small` is the residual tier, so only the other three take a threshold.
+        threshold_tiers = {"mega", "large", "mid"}
+        missing = threshold_tiers - set(self.liquidity_tier_dollar_volume)
+        if missing:
+            raise ConfigError(
+                f"costs.liquidity_tier_dollar_volume missing tiers: {sorted(missing)}"
+            )
+        thresholds = self.liquidity_tier_dollar_volume
+        if not thresholds["mega"] > thresholds["large"] > thresholds["mid"] > 0:
+            raise ConfigError(
+                "costs.liquidity_tier_dollar_volume must decrease strictly from mega to mid; "
+                f"got {thresholds}"
+            )
+        # A wider spread for a more liquid name would invert the model without
+        # any error surfacing at the point of use.
+        spreads = self.half_spread_bps
+        if not spreads["mega"] <= spreads["large"] <= spreads["mid"] <= spreads["small"]:
+            raise ConfigError(
+                f"costs.half_spread_bps must not decrease as liquidity falls; got {spreads}"
+            )
+
+        for name in (
+            "sec_fee_rate",
+            "finra_taf_per_share",
+            "finra_taf_cap",
+            "commission_per_share",
+            "impact_bps_per_pct_adv",
+        ):
+            if getattr(self, name) < 0:
+                raise ConfigError(f"costs.{name} must be non-negative")
 
 
 @dataclass(frozen=True, slots=True)

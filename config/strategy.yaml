@@ -49,13 +49,25 @@ costs:
   finra_taf_per_share: 0.000166
   finra_taf_cap: 8.30
   # Half-spread paid on each side, in basis points, by liquidity tier.
-  # Tiers are assigned from dollar volume; see costs.py.
   half_spread_bps:
     mega: 1.0
     large: 2.0
     mid: 5.0
     small: 15.0
-  # Market impact: bps of slippage per 1% of ADV consumed.
+  # Median daily dollar volume at or above which a name joins each tier.
+  # Anything below the `mid` threshold is `small`. These are estimates of
+  # typical quoted spreads, not measurements -- with no quote data available
+  # they cannot be calibrated, only assumed, and Phase 5 tests how much the
+  # conclusions depend on them.
+  liquidity_tier_dollar_volume:
+    mega: 500_000_000
+    large: 50_000_000
+    mid: 5_000_000
+  # Market impact: basis points of slippage per 1% of median daily volume
+  # consumed by the order. Linear in participation, which overstates the cost
+  # of large orders relative to the square-root law that fits the literature
+  # better -- deliberately, since erring toward too expensive is the safe
+  # direction for a strategy that has not traded yet.
   impact_bps_per_pct_adv: 10.0
 
 # ─── Model ────────────────────────────────────────────────────────────────────

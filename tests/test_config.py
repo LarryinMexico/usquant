@@ -64,6 +64,11 @@ def _strategy_dict(**overrides) -> dict:
             "finra_taf_per_share": 0.000166,
             "finra_taf_cap": 8.30,
             "half_spread_bps": {"mega": 1.0, "large": 2.0, "mid": 5.0, "small": 15.0},
+            "liquidity_tier_dollar_volume": {
+                "mega": 500_000_000,
+                "large": 50_000_000,
+                "mid": 5_000_000,
+            },
             "impact_bps_per_pct_adv": 10.0,
         },
         "model": {
