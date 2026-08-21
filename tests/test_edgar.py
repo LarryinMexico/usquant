@@ -321,7 +321,10 @@ def test_a_filing_dated_before_its_own_period_is_dropped(source):
             submission(adsh="good", period="20231231", filed="20240202"),
             submission(adsh="impossible", period="20241231", filed="20240507"),
         ],
-        [number(adsh="good", value="100"), number(adsh="impossible", ddate="20241231", value="999")],
+        [
+            number(adsh="good", value="100"),
+            number(adsh="impossible", ddate="20241231", value="999"),
+        ],
     )
 
     assert list(out["accession"]) == ["good"]
