@@ -308,3 +308,20 @@ def test_partial_download_is_not_cached_as_complete(tmp_path):
 def test_unsupported_table_is_rejected(source):
     with pytest.raises(SourceError, match="does not provide"):
         source.fetch(schema.PRICES)
+
+
+def test_a_filing_dated_before_its_own_period_is_dropped(source):
+    """Real EDGAR data contains a few of these -- filers mis-stating the period
+    in their XBRL. The row is not merely unusual, it is corrupt: a
+    point-in-time join would make the figures visible months before the quarter
+    they describe had ended."""
+    out = parse_one(
+        source,
+        [
+            submission(adsh="good", period="20231231", filed="20240202"),
+            submission(adsh="impossible", period="20241231", filed="20240507"),
+        ],
+        [number(adsh="good", value="100"), number(adsh="impossible", ddate="20241231", value="999")],
+    )
+
+    assert list(out["accession"]) == ["good"]

@@ -196,7 +196,15 @@ class EdgarSource:
         frame["filed"] = pd.to_datetime(frame["filed"], format="%Y%m%d", errors="coerce")
         frame["fiscal_period"] = frame["fp"].fillna("")
         # A filing with no usable period end cannot be placed in time.
-        return frame.dropna(subset=["period_end", "filed"])
+        frame = frame.dropna(subset=["period_end", "filed"])
+
+        # A handful of filers mis-state the period in their XBRL, producing a
+        # report dated before the period it claims to cover. Roughly seven rows
+        # in a quarter of a million, all small filers, but each one is corrupt
+        # rather than merely unusual: a point-in-time join would make the
+        # figures visible months before the quarter they describe had ended.
+        # Dropped here so nothing downstream has to know about them.
+        return frame.loc[frame["filed"] >= frame["period_end"]]
 
     @staticmethod
     def _read_numbers(archive: zipfile.ZipFile, accessions: set[str]) -> pd.DataFrame:
