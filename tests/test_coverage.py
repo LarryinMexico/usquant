@@ -212,8 +212,7 @@ def test_denominator_keeps_companies_with_no_resolvable_exchange(config):
         [
             {"ticker": "LIVE", "cik": "0000000001", "exchange": "NASDAQ"},
             # Delisted: no ticker, no exchange, because nothing current knows it.
-            {"ticker": "", "cik": "0000000002", "exchange": "UNKNOWN",
-             "last_date": "2030-01-01"},
+            {"ticker": "", "cik": "0000000002", "exchange": "UNKNOWN", "last_date": "2030-01-01"},
         ]
     )
     denominator = coverage.listed_denominator(listings, pd.Timestamp("2020-03-31"), config)

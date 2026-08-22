@@ -433,7 +433,10 @@ def test_selection_works_when_the_score_index_is_named():
     scores.index.name = "ticker"
 
     assert list(construct.select(scores, 2)) == ["A", "C"]
-    assert not construct.build(scores, strategy(
-        portfolio={"n_holdings": 2, "inertia_keep_rank": 2},
-        risk={"max_weight_per_name": 0.6, "max_weight_per_sector": 1.0},
-    )).empty
+    assert not construct.build(
+        scores,
+        strategy(
+            portfolio={"n_holdings": 2, "inertia_keep_rank": 2},
+            risk={"max_weight_per_name": 0.6, "max_weight_per_sector": 1.0},
+        ),
+    ).empty

@@ -23,18 +23,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
 import pandas as pd
 
+from usquant.backtest import engine, metrics
 from usquant.config import Config
 from usquant.data import coverage as coverage_mod
 from usquant.data import pit, schema, universe
 from usquant.data.store import Store
-from usquant.features import library, pipeline as feature_pipeline  # noqa: F401
+from usquant.features import library  # noqa: F401
+from usquant.features import pipeline as feature_pipeline
 from usquant.features.registry import REGISTRY, FactorInputs
 from usquant.labels import build as build_labels
 from usquant.model import splits, train
-from usquant.backtest import engine, metrics
 
 # SIC divisions. Coarse by design: a finer split leaves groups too small for a
 # cross-sectional median to mean anything.
@@ -87,7 +87,9 @@ def load(store: Store, start: str, end: str, frequency: str = "ME") -> Panels:
         raise RuntimeError("no prices in the store; run the price load first")
 
     prices = prices.loc[(prices["date"] >= start) & (prices["date"] <= end)]
-    wide = lambda col: prices.pivot_table(index="date", columns="ticker", values=col).sort_index()
+
+    def wide(column: str) -> pd.DataFrame:
+        return prices.pivot_table(index="date", columns="ticker", values=column).sort_index()
 
     close, close_adj = wide("close"), wide("close_adj")
     volume = wide("volume")

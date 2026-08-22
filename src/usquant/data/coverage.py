@@ -80,15 +80,15 @@ def listed_denominator(
     company has no ticker to be identified by.
     """
     stamp = pd.Timestamp(as_of_date)
-    live = listings.loc[
-        (listings["first_date"] <= stamp) & (listings["last_date"] >= stamp)
-    ]
+    live = listings.loc[(listings["first_date"] <= stamp) & (listings["last_date"] >= stamp)]
     if config.categories:
         live = live.loc[live["category"].isin(config.categories)]
     # Fall back to the CIK where no ticker resolves, so the row still counts.
     return set(
         live.apply(
-            lambda r: r["ticker"] if isinstance(r["ticker"], str) and r["ticker"] else f"cik:{r['cik']}",
+            lambda r: (
+                r["ticker"] if isinstance(r["ticker"], str) and r["ticker"] else f"cik:{r['cik']}"
+            ),
             axis=1,
         )
     )
