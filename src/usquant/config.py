@@ -52,6 +52,7 @@ class PortfolioConfig:
     weight_temperature: float
     inertia_keep_rank: int
     invest_ratio: float
+    min_position_weight: float
 
     def __post_init__(self) -> None:
         if self.n_holdings < 1:
@@ -65,6 +66,12 @@ class PortfolioConfig:
             )
         if not 0 < self.invest_ratio <= 1:
             raise ConfigError("portfolio.invest_ratio must be in (0, 1]")
+        if not 0 <= self.min_position_weight < 1 / self.n_holdings:
+            raise ConfigError(
+                f"portfolio.min_position_weight ({self.min_position_weight}) must sit below the "
+                f"equal-weight position of {1 / self.n_holdings:.4f}, or every intended holding "
+                f"is dropped as immaterial"
+            )
 
 
 @dataclass(frozen=True, slots=True)

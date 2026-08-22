@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -279,7 +280,13 @@ def test_softmax_rejects_a_non_positive_temperature():
 
 
 def scores_for(n: int) -> pd.Series:
-    return pd.Series({f"T{i:03d}": float(n - i) for i in range(n)})
+    """Standardised scores, as the model actually emits them.
+
+    Raw magnitudes matter: softmax at the configured temperature is near equal
+    weight over a z-score range and sharply concentrated over a range of
+    hundreds, which changes whether the materiality floor binds.
+    """
+    return pd.Series({f"T{i:03d}": float(v) for i, v in enumerate(np.linspace(3, -3, n))})
 
 
 def test_build_respects_every_configured_limit_at_once():
@@ -440,3 +447,50 @@ def test_selection_works_when_the_score_index_is_named():
             risk={"max_weight_per_name": 0.6, "max_weight_per_sector": 1.0},
         ),
     ).empty
+
+
+def test_immaterial_remnants_are_dropped():
+    """The turnover blend shrinks an exiting position geometrically and never
+    reaches zero. Without a floor those remnants accumulate: on a real run the
+    book reached twenty-three names against a target of ten, three of them
+    under half a per cent and one at literally zero. Each still costs a spread
+    whenever it is finally traded."""
+    config = strategy(
+        portfolio={"n_holdings": 5, "inertia_keep_rank": 10, "min_position_weight": 0.05},
+        risk={
+            "max_weight_per_name": 0.30,
+            "max_weight_per_sector": 1.0,
+            "max_turnover_per_rebalance": 0.10,
+        },
+    )
+    # A book fully invested in names the new signal does not want at all.
+    current = pd.Series({f"OLD{i}": 0.196 for i in range(5)})
+    scores = pd.Series({f"NEW{i}": float(10 - i) for i in range(5)})
+
+    result = construct.build(scores, config, current_weights=current)
+
+    floor = config.portfolio.min_position_weight * config.portfolio.invest_ratio
+    assert (result >= floor - 1e-9).all(), f"kept a remnant below the floor: {result.to_dict()}"
+
+
+def test_the_floor_cannot_be_set_above_an_equal_weight_position():
+    """A floor at or above 1/n would drop every intended holding."""
+    with pytest.raises(cfg.ConfigError, match="equal-weight position"):
+        strategy(portfolio={"n_holdings": 10, "min_position_weight": 0.20})
+
+
+def test_a_concentrated_weighting_plus_a_floor_shrinks_the_book():
+    """A real interaction, worth knowing rather than discovering. A low
+    temperature pushes weight into the leaders, the tail lands under the
+    materiality floor, and the book ends up smaller than configured. The
+    configuration check cannot catch this: it only rules out a floor above an
+    equal-weight position, and cannot know how concentrated the softmax will
+    turn out to be."""
+    concentrated = strategy(
+        portfolio={"weight_temperature": 0.3, "min_position_weight": 0.005},
+    )
+    result = construct.build(scores_for(200), concentrated)
+    assert len(result) < concentrated.portfolio.n_holdings
+
+    spread = strategy(portfolio={"weight_temperature": 5.0, "min_position_weight": 0.005})
+    assert len(construct.build(scores_for(200), spread)) == spread.portfolio.n_holdings

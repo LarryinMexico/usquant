@@ -28,6 +28,12 @@ portfolio:
   inertia_keep_rank: 60
   # Fraction of NAV deployed. The remainder is a cash buffer.
   invest_ratio: 0.98
+  # Positions below this fraction of the book are dropped rather than held.
+  # The turnover limit completes a move only partly, so a name being exited
+  # decays toward zero without ever reaching it; without a floor those
+  # remnants accumulate indefinitely. Each one still costs a spread to trade
+  # and contributes nothing.
+  min_position_weight: 0.005
 
 # ─── Risk limits ──────────────────────────────────────────────────────────────
 # Applied inside portfolio.construct, so backtest and live cannot diverge.

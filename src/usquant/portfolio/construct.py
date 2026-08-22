@@ -166,6 +166,22 @@ def build(
         Weights summing to `portfolio.invest_ratio`, indexed by ticker, with
         zero-weight names dropped. An empty result means no name qualified,
         which is a legitimate outcome, not an error.
+
+    The book can hold **fewer** than `n_holdings` names as well, if the
+    weighting is concentrated enough that tail positions land under
+    `min_position_weight`. With standardised scores and the default
+    temperature the weighting is near equal and this does not arise, but a low
+    temperature and a high floor together will quietly shrink the book. The
+    configuration check only rules out a floor above an equal-weight position;
+    it cannot anticipate how concentrated the softmax will turn out to be.
+
+    Note that the book can hold **more** than `n_holdings` names. That
+    parameter sizes the target selection; when the turnover limit binds, the
+    move to that target is only partly completed, so positions being exited sit
+    alongside positions being entered until the next rebalance finishes the
+    job. Forcing a hard count afterwards would mean selling faster than the
+    turnover budget allows, which defeats the constraint it is there to
+    respect.
     """
     clean = scores.dropna()
     if clean.empty:
@@ -217,6 +233,22 @@ def build(
     # Normalise before deploying, so the turnover blend above cannot leave the
     # book quietly under- or over-invested.
     weights = weights / weights.sum() * config.portfolio.invest_ratio
+
+    # Drop remnants left behind by a partly completed move. The turnover blend
+    # shrinks an exiting position geometrically and never reaches zero, so
+    # without a floor the book accumulates names it is perpetually most of the
+    # way out of: on a real run it reached twenty-three holdings against a
+    # target of ten, three under half a per cent and one at literally zero.
+    # Each still costs a spread whenever it is finally traded.
+    #
+    # Removing them adds slightly to turnover, bounded by the weight removed,
+    # which is far smaller than the limit it could breach.
+    floor = config.portfolio.min_position_weight * config.portfolio.invest_ratio
+    material = weights.loc[weights >= floor]
+    if material.empty:
+        return pd.Series(dtype=float, name="weight")
+    weights = material / material.sum() * config.portfolio.invest_ratio
+
     weights.name = "weight"
     weights.index.name = "ticker"
     return weights.sort_index()

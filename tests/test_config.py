@@ -52,6 +52,7 @@ def _strategy_dict(**overrides) -> dict:
             "weight_temperature": 5.0,
             "inertia_keep_rank": 60,
             "invest_ratio": 0.98,
+            "min_position_weight": 0.005,
         },
         "risk": {
             "max_weight_per_name": 0.05,
