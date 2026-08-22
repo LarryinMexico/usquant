@@ -32,7 +32,6 @@ from dataclasses import dataclass
 import pandas as pd
 
 from usquant.config import UniverseConfig
-from usquant.data import universe
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +53,45 @@ class CoverageThresholds:
         if ratio < self.poor:
             return "poor"
         return "acceptable"
+
+
+def listed_denominator(
+    listings: pd.DataFrame,
+    as_of_date: pd.Timestamp,
+    config: UniverseConfig,
+) -> set[str]:
+    """Companies listed on a date, judged only on facts knowable for all of them.
+
+    Deliberately *not* `universe.listed_on`. That applies the tradability
+    screens, and one of them -- exchange -- is only populated for companies the
+    current ticker mapping still resolves, which by construction means
+    survivors. Filtering the denominator on it removes the very names this
+    measurement exists to count, and coverage comes back near a hundred per
+    cent no matter how much history is missing. On one real date it shrank the
+    denominator from 6,209 companies to 1,434 and dropped every one of the
+    2,386 whose exchange is unknown.
+
+    So membership here rests on the listing window alone, which is derived from
+    filing history and is therefore available for delisted and surviving
+    companies alike. A company with no resolvable ticker still counts: it was
+    listed, and we cannot price it, which is exactly the gap being measured.
+
+    Names are identified by CIK rather than ticker, since an unresolvable
+    company has no ticker to be identified by.
+    """
+    stamp = pd.Timestamp(as_of_date)
+    live = listings.loc[
+        (listings["first_date"] <= stamp) & (listings["last_date"] >= stamp)
+    ]
+    if config.categories:
+        live = live.loc[live["category"].isin(config.categories)]
+    # Fall back to the CIK where no ticker resolves, so the row still counts.
+    return set(
+        live.apply(
+            lambda r: r["ticker"] if isinstance(r["ticker"], str) and r["ticker"] else f"cik:{r['cik']}",
+            axis=1,
+        )
+    )
 
 
 def by_date(
@@ -84,7 +122,7 @@ def by_date(
     rows = []
     for date in dates:
         stamp = pd.Timestamp(date)
-        listed = set(universe.listed_on(listings, stamp, config))
+        listed = listed_denominator(listings, stamp, config)
         # A name counts as priced only if it has a quote at or before the date,
         # not merely if the source knows the symbol.
         with_history = (
@@ -122,7 +160,7 @@ def missing_names(
     source has a coverage problem that is worth fixing separately.
     """
     stamp = pd.Timestamp(as_of_date)
-    listed = set(universe.listed_on(listings, stamp, config))
+    listed = listed_denominator(listings, stamp, config)
     priced = (
         set(prices.loc[prices["date"] <= stamp, "ticker"].unique()) if not prices.empty else set()
     )

@@ -44,8 +44,10 @@ def rank_order(scores: pd.Series) -> pd.Index:
     The old selection pulled from a Python set, so which of two equally scored
     names survived could differ between runs on identical input.
     """
-    frame = scores.to_frame("score")
-    frame["ticker"] = frame.index
+    # Built from arrays rather than from the index. Promoting the index to a
+    # column collides when it is already named `ticker`, which it always is in
+    # production and never was in the fixtures.
+    frame = pd.DataFrame({"score": scores.to_numpy(), "ticker": scores.index.to_numpy()})
     frame = frame.sort_values(["score", "ticker"], ascending=[False, True])
     return pd.Index(frame["ticker"], name="ticker")
 

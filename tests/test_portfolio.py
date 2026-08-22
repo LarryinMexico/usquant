@@ -424,3 +424,16 @@ def test_inertia_wins_a_contested_sector_slot():
         scores, 2, held={"T05"}, inertia_keep_rank=8, sectors=sectors, max_per_sector=2
     )
     assert "T05" in chosen
+
+
+def test_selection_works_when_the_score_index_is_named():
+    """Production always names the index `ticker`; the fixtures never did, so
+    a column-versus-index collision went unnoticed until the first real run."""
+    scores = pd.Series({"A": 3.0, "B": 1.0, "C": 2.0})
+    scores.index.name = "ticker"
+
+    assert list(construct.select(scores, 2)) == ["A", "C"]
+    assert not construct.build(scores, strategy(
+        portfolio={"n_holdings": 2, "inertia_keep_rank": 2},
+        risk={"max_weight_per_name": 0.6, "max_weight_per_sector": 1.0},
+    )).empty

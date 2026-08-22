@@ -197,3 +197,42 @@ def test_thresholds_are_adjustable():
 
 def test_summary_handles_no_data():
     assert "no dates measured" in coverage.summarise(pd.DataFrame())
+
+
+# ─── The denominator must not be filtered by survivor-only facts ──────────────
+
+
+def test_denominator_keeps_companies_with_no_resolvable_exchange(config):
+    """The bug this replaced. `exchange` is only populated for companies the
+    current ticker mapping still resolves -- survivors. Filtering the
+    denominator on it removes exactly the names being counted, and coverage
+    comes back near perfect however much history is missing. On real data it
+    cut the denominator from 6,209 companies to 1,434."""
+    listings = fixtures.listings(
+        [
+            {"ticker": "LIVE", "cik": "0000000001", "exchange": "NASDAQ"},
+            # Delisted: no ticker, no exchange, because nothing current knows it.
+            {"ticker": "", "cik": "0000000002", "exchange": "UNKNOWN",
+             "last_date": "2030-01-01"},
+        ]
+    )
+    denominator = coverage.listed_denominator(listings, pd.Timestamp("2020-03-31"), config)
+
+    assert len(denominator) == 2, "the unresolvable company was dropped from the denominator"
+    assert "cik:0000000002" in denominator, "an unresolvable company must count by CIK"
+
+
+def test_an_unresolvable_company_counts_as_uncovered(config):
+    """It was listed and we cannot price it. That is the gap, by definition."""
+    listings = fixtures.listings(
+        [
+            {"ticker": "LIVE", "cik": "0000000001"},
+            {"ticker": "", "cik": "0000000002"},
+        ]
+    )
+    prices = fixtures.prices(fixtures.price_series("LIVE", "2020-01-01", 200))
+
+    result = coverage.by_date(DATES, listings=listings, prices=prices, config=config)
+    assert (result["listed"] == 2).all()
+    assert (result["priced"] == 1).all()
+    assert result["ratio"].iloc[0] == pytest.approx(0.5)
