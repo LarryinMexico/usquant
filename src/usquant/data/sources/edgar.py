@@ -58,6 +58,10 @@ DEFAULT_USER_AGENT = "usquant research (set SEC_USER_AGENT in .env)"
 # Forms that report a period. Amendments are matched by prefix.
 PERIODIC_FORMS = ("10-K", "10-Q")
 
+# Stand-in for "still listed as far as we know". A real far-future date rather
+# than a null, so date comparisons stay simple everywhere downstream.
+OPEN_ENDED = pd.Timestamp("2099-12-31")
+
 # Concept to candidate XBRL tags, most specific first. Filers differ in which
 # tag they use, and some use several across years.
 TAG_CHAINS: dict[str, tuple[str, ...]] = {
@@ -337,7 +341,15 @@ class EdgarSource:
         # A filer whose last periodic report predates the dataset's own end has
         # stopped reporting, which for an operating company means it is gone.
         stale_after = self.end - pd.DateOffset(months=9)
-        register["is_delisted"] = (register["last_date"] < stale_after).map({True: "Y", False: "N"})
+        still_filing = register["last_date"] >= stale_after
+        register["is_delisted"] = (~still_filing).map({True: "Y", False: "N"})
+
+        # `last_date` is the last filing seen, which for a company still filing
+        # is simply where the downloaded data stops -- not a delisting. Left as
+        # is, every active company appears to delist on the dataset's final
+        # quarter, and any universe built after that date comes back empty.
+        # Active filers get an open-ended window instead.
+        register.loc[still_filing, "last_date"] = OPEN_ENDED
 
         return coerce(register, schema.LISTINGS)
 

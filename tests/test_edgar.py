@@ -328,3 +328,27 @@ def test_a_filing_dated_before_its_own_period_is_dropped(source):
     )
 
     assert list(out["accession"]) == ["good"]
+
+
+def test_a_company_still_filing_gets_an_open_ended_listing_window(tmp_path, monkeypatch):
+    """`last_date` is the last filing seen, which for an active company is just
+    where the downloaded data stops. Left as is, every surviving company looks
+    delisted on the dataset's final quarter and a universe built after that
+    date comes back empty."""
+    source = edgar.EdgarSource(tmp_path / "cache", start="2024-01-01", end="2024-03-31")
+    build_zip(
+        source.cache_dir / "2024q1.zip",
+        [
+            submission(adsh="a", cik="111", name="STILL HERE", filed="20240202"),
+            submission(adsh="b", cik="222", name="LONG GONE", filed="20240115"),
+        ],
+        [number(adsh="a"), number(adsh="b")],
+    )
+    monkeypatch.setattr(source, "_fetch_ticker_map", lambda: pd.DataFrame(
+        {"cik": ["0000000111"], "ticker": ["HERE"], "exchange": ["NASDAQ"]}
+    ))
+
+    register = source.fetch_listings().set_index("cik")
+
+    assert register.loc["0000000111", "last_date"] == edgar.OPEN_ENDED
+    assert register.loc["0000000111", "is_delisted"] == "N"
