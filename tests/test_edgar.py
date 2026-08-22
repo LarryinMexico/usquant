@@ -344,9 +344,11 @@ def test_a_company_still_filing_gets_an_open_ended_listing_window(tmp_path, monk
         ],
         [number(adsh="a"), number(adsh="b")],
     )
-    monkeypatch.setattr(source, "_fetch_ticker_map", lambda: pd.DataFrame(
-        {"cik": ["0000000111"], "ticker": ["HERE"], "exchange": ["NASDAQ"]}
-    ))
+    monkeypatch.setattr(
+        source,
+        "_fetch_ticker_map",
+        lambda: pd.DataFrame({"cik": ["0000000111"], "ticker": ["HERE"], "exchange": ["NASDAQ"]}),
+    )
 
     register = source.fetch_listings().set_index("cik")
 
