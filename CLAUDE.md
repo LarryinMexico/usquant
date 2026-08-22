@@ -11,11 +11,18 @@ rebalancing, 30-50 holdings, long only. The goal is automated trading with real
 capital, with the full loop automated (data ingest, factor computation, model
 retraining, order placement, reconciliation, monitoring).
 
-**Current status: pre-data. Nothing has been backtested. No capital is at
-risk.** The data layer is built and tested against synthetic fixtures, but no
-source adapters exist yet, so no real market data has ever been loaded. Any
-performance number produced before the real-data verification passes is
-meaningless.
+**Current status: built, tested, and shown not to work.** The full pipeline
+runs on real data. The strategy it implements returns about half of SPY with
+nearly double the drawdown, and the seventeen factors behind it show no
+predictive power that survives a split-sample test. No capital is at risk and
+none should be.
+
+**Read `docs/RESEARCH_LOG.md` before proposing an experiment.** It records what
+has been tested and what it showed, including the negative results. The factor
+library is a closed question; re-measuring it wastes a session.
+
+The infrastructure being sound and the strategy being worthless are separate
+conclusions. Keep them separate.
 
 ## History: this replaces a Taiwan equity project
 
@@ -206,16 +213,27 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
 
 ## Known limitations
 
-- **No market data has ever been loaded.** The data layer is verified against
-  synthetic fixtures only. No source adapters exist yet, so `usquant sync`
-  refuses to run. Real-data verification still to come: delisted-name spot
-  checks, adjusted prices cross-checked against a second source, a real
-  restatement, universe counts over time, and the coverage ratio.
-- **Survivorship bias is present and unremovable on free data.** See the data
-  sources section. It is measured, not corrected.
-- No factors, backtest, or execution code exists yet.
-- Alpaca is deferred. The first broker implementation will be a local paper
-  simulator, so no account is needed to exercise the full loop.
+- **Survivorship bias is present and unremovable on free data.** Coverage of
+  the listed universe runs 72-88% over the backtest window, mean 75%. Of
+  companies that stopped filing, only 2.3% still resolve to a ticker. Backtest
+  returns are biased upward by an amount that can be bounded but not removed.
+  `data/coverage.py` measures it and its summary must appear on every result.
+- **Coverage decays going back in time**, so a longer backtest is worse, not
+  better. This inverts the usual instinct.
+- **Market capitalisation is derived**, not sourced: price times the share
+  count from the latest filing knowable on each date. Free data does not supply
+  it.
+- **Delisted holdings are liquidated at their last observed price.** Right for
+  an acquisition, far too kind for a bankruptcy where real recovery is near
+  zero.
+- **Spread assumptions are assumed, not measured.** With no quote data the four
+  liquidity tiers cannot be calibrated, and they account for roughly 90% of the
+  modelled trading cost.
+- **Stooq's per-symbol endpoint is dead** (JavaScript challenge as of August
+  2026). yfinance is the working price source; the Stooq bulk archive still
+  works via manual download.
+- No execution layer. `execution/` is empty; `usquant sync` refuses to run
+  because no source adapters are wired into it. Data was loaded by script.
 
 ## Testing approach
 
