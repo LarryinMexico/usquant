@@ -310,3 +310,33 @@ def test_build_history_tracks_membership_changes(config):
     december = set(history.loc[history["date"] == "2020-12-31", "ticker"])
     assert march == {"OLD"}
     assert december == {"NEW"}
+
+
+# ─── Benchmarks ───────────────────────────────────────────────────────────────
+
+
+def test_a_benchmark_etf_is_never_investable(config):
+    """Benchmarks are mirrored into the same prices table as the universe, so
+    the comparison is drawn on the same dividend-adjusted convention as the
+    strategy. That sharing is safe only because membership is decided by the
+    EDGAR-derived listing register, which an ETF never enters.
+
+    Asserted rather than assumed. If it ever stopped holding, the strategy
+    would quietly become allowed to hold the index it is measured against, and
+    a backtest that tracked its benchmark closely would look like a success.
+    """
+    dates = pd.bdate_range("2020-01-01", "2020-06-30")
+    listings = fixtures.listings([{"ticker": "REAL"}])
+    prices = fixtures.prices([{"ticker": t, "date": d} for t in ("REAL", "SPY") for d in dates])
+    caps = fixtures.market_cap([{"ticker": t, "date": d} for t in ("REAL", "SPY") for d in dates])
+
+    members = universe.investable_on(
+        pd.Timestamp("2020-06-30"),
+        listings=listings,
+        prices=prices,
+        market_cap=caps,
+        config=config,
+    )
+
+    assert "REAL" in members
+    assert "SPY" not in members, "an ETF has no CIK and must never enter the universe"

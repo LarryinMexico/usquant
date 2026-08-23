@@ -183,9 +183,10 @@ def test_detects_filing_before_period_end():
 
 
 def test_detects_filed_that_is_not_a_filing_date():
-    """The assumption check that protects every point-in-time guarantee. If
-    Sharadar ever ships filed equal to period_end, usquant.data.pit is
-    silently useless and this must fail loudly."""
+    """The assumption check that protects every point-in-time guarantee. If a
+    source ever ships filed equal to period_end -- because it does not carry a
+    real filing date and fills the period end in its place -- then
+    usquant.data.pit is silently useless and this must fail loudly."""
     frame = fixtures.fundamentals(
         [
             {"ticker": "AAA", "period_end": "2020-03-31", "filed": "2020-03-31"},
@@ -245,3 +246,43 @@ def test_unresolved_tickers_do_not_collide():
         ]
     )
     assert quality.check_listings(listings).ok
+
+
+# ─── Both closes are prices ───────────────────────────────────────────────────
+
+
+def test_a_non_positive_adjusted_close_is_an_error():
+    """`close_adj` is the raw close times a strictly positive factor, so zero is
+    arithmetically impossible and means the source got it wrong. Yahoo emits
+    these: five tickers in the project's own mirror carried them, with a
+    perfectly good raw close alongside."""
+    prices = fixtures.prices(
+        [
+            {"ticker": "GOOD", "date": "2024-01-02", "close": 10.0, "close_adj": 9.0},
+            {"ticker": "BROKEN", "date": "2024-01-02", "close": 10.0, "close_adj": 0.0},
+        ]
+    )
+    findings = quality.check_price_sanity(prices)
+    assert any(
+        f.check == "price_sanity"
+        and "close_adj" in f.message
+        and f.severity == quality.Severity.ERROR
+        for f in findings
+    )
+
+
+def test_a_healthy_adjusted_close_raises_nothing():
+    prices = fixtures.prices(
+        [{"ticker": "GOOD", "date": "2024-01-02", "close": 10.0, "close_adj": 9.0}]
+    )
+    assert not any("close_adj" in f.message for f in quality.check_price_sanity(prices))
+
+
+def test_the_check_is_what_stands_between_a_zero_and_an_infinite_return():
+    """Guard the guard. Without the check, this panel reaches the factor
+    library and every return computed across the zero is infinite -- and a
+    single infinity dominates the cross-sectional standardisation it lands in."""
+    import numpy as np
+
+    close_adj = pd.Series([10.0, 0.0, 12.0])
+    assert np.isinf(close_adj.pct_change()).any()

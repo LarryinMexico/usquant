@@ -1,15 +1,38 @@
 """Command line entry points.
 
-Only what exists is wired up. Commands for later phases are absent rather than
-stubbed, so `usquant --help` always reflects what the system can actually do.
+Every command here is a path to something the system can actually do. That is
+worth stating because for a while it was not true in the other direction: the
+data mirror, the factor study and the backtest in `docs/RESEARCH_LOG.md` were
+all produced by scripts that were never committed, so the repository carried
+conclusions it could not regenerate. These commands are the fix.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date
+
+import pandas as pd
 
 from usquant import config as cfg
+
+
+def _load_env() -> None:
+    """Read `.env`, which is where `.env.example` tells the user to put things.
+
+    Without this `SEC_USER_AGENT` is only ever read from the real environment,
+    so following the documented instructions has no effect and every SEC
+    request goes out under the placeholder agent -- which the SEC throttles.
+    """
+    try:
+        from dotenv import load_dotenv
+    except ImportError:  # pragma: no cover - declared dependency
+        return
+    load_dotenv()
+
+
+# ─── Configuration ────────────────────────────────────────────────────────────
 
 
 def cmd_config(_: argparse.Namespace) -> int:
@@ -30,6 +53,7 @@ def cmd_config(_: argparse.Namespace) -> int:
         f"  label              {strategy.labels.horizon_months}m excess vs "
         f"{strategy.labels.baseline}"
     )
+    print(f"  benchmarks         {', '.join(strategy.reporting.benchmarks)}")
     print("Universe")
     print(f"  exchanges          {', '.join(universe.exchanges)}")
     print(f"  min price          ${universe.min_price:,.2f} (raw close)")
@@ -41,59 +65,204 @@ def cmd_config(_: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_sync(args: argparse.Namespace) -> int:
-    """Mirror the source tables locally, then run the quality gate."""
-    print(
-        "error: no source adapters are implemented yet.\n"
-        "  Fundamentals will come from SEC EDGAR (free, filing-dated, includes\n"
-        "  companies that later delisted). Prices will come from a Stooq bulk\n"
-        "  download with yfinance as a fallback.\n"
-        "  Until then `usquant check` runs the quality gate over whatever is\n"
-        "  already in the store.",
-        file=sys.stderr,
-    )
-    return 2
+# ─── The quality gate, in one place ───────────────────────────────────────────
+
+
+def _run_quality_gate(store, keys: list[str]) -> bool:
+    """Check the stored tables. Returns True if everything passed.
+
+    Shared by `check` and `sync` rather than written twice. Two copies of a
+    gate is how the previous project ended up with three different strategies:
+    they do not stay identical, and the one that matters is whichever ran last.
+    """
+    from usquant.data import quality, schema
+
+    reports = []
+    if "prices" in keys and store.exists(schema.PRICES):
+        reports.append(
+            quality.check_prices(
+                store.read(schema.PRICES),
+                actions=store.read(schema.ACTIONS) if store.exists(schema.ACTIONS) else None,
+            )
+        )
+    if "fundamentals" in keys and store.exists(schema.FUNDAMENTALS):
+        reports.append(quality.check_fundamentals(store.read(schema.FUNDAMENTALS)))
+    if "listings" in keys and store.exists(schema.LISTINGS):
+        reports.append(quality.check_listings(store.read(schema.LISTINGS)))
+
+    ok = True
+    for report in reports:
+        print(report.summary())
+        ok = ok and report.ok
+    return ok
 
 
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the quality gate over the stored tables."""
-    from usquant.data import quality, schema
+    from usquant.data import schema
     from usquant.data.store import Store
 
     store = Store(cfg.load().paths.raw)
     keys = args.tables or list(schema.ALL_TABLES)
 
-    previous: dict[str, int | None] = {}
-    for key in keys:
-        table = schema.get(key)
-        previous[key] = len(store.read(table)) if store.exists(table) else None
-
     print("running quality gate ...")
-    reports = []
-    if "prices" in keys:
-        reports.append(
-            quality.check_prices(
-                store.read(schema.PRICES),
-                actions=store.read(schema.ACTIONS) if store.exists(schema.ACTIONS) else None,
-                previous_rows=previous.get("prices"),
-            )
-        )
-    if "fundamentals" in keys:
-        reports.append(
-            quality.check_fundamentals(
-                store.read(schema.FUNDAMENTALS), previous_rows=previous.get("fundamentals")
-            )
-        )
-
-    failed = False
-    for report in reports:
-        print(report.summary())
-        failed = failed or not report.ok
-
-    if failed:
+    if not _run_quality_gate(store, keys):
         print("\nquality gate FAILED; downstream steps must not run", file=sys.stderr)
         return 1
     return 0
+
+
+# ─── Sync ─────────────────────────────────────────────────────────────────────
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    """Mirror the source tables locally, then run the quality gate."""
+    from usquant.data import sync as sync_mod
+    from usquant.data.source import SourceError
+    from usquant.data.store import Store
+
+    loaded = cfg.load()
+    store = Store(loaded.paths.raw)
+    keys = args.tables or list(sync_mod.TABLE_ORDER)
+
+    try:
+        sources = sync_mod.default_sources(store, loaded, start=args.start, end=args.end)
+        outcome = sync_mod.run(store, keys, sources, full=args.full)
+    except SourceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    print("synced")
+    print(outcome.summary())
+
+    if outcome.unavailable:
+        path = loaded.paths.artifacts / "sync" / "unavailable.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(sorted(set(outcome.unavailable))) + "\n")
+        print(f"  written to {path}")
+
+    print("\nrunning quality gate ...")
+    if not _run_quality_gate(store, keys):
+        print("\nquality gate FAILED; downstream steps must not run", file=sys.stderr)
+        return 1
+    return 0
+
+
+# ─── Research ─────────────────────────────────────────────────────────────────
+
+
+def _panel(loaded, start: str, end: str):
+    """Factors and labels over the requested window, with the universe applied."""
+    from usquant import pipeline
+    from usquant.data.store import Store
+
+    store = Store(loaded.paths.raw)
+    panels = pipeline.load(store, start, end)
+    members = pipeline.investable(panels, loaded)
+    X, y = pipeline.features_and_labels(panels, loaded, members)
+    return panels, members, X, y
+
+
+def cmd_research(args: argparse.Namespace) -> int:
+    """Measure every factor, and test whether the measurement survives a split."""
+    from usquant import pipeline
+    from usquant.data import coverage as coverage_mod
+    from usquant.research import ic as ic_mod
+
+    loaded = cfg.load()
+    print(f"loading panel {args.start} to {args.end} ...")
+    panels, _, X, y = _panel(loaded, args.start, args.end)
+
+    if args.factors:
+        missing = sorted(set(args.factors) - set(X.columns))
+        if missing:
+            print(f"error: unknown factors {missing}", file=sys.stderr)
+            return 2
+        X = X[list(args.factors)]
+
+    # The survivorship caveat qualifies every number below it, so it goes first.
+    cover = pipeline.coverage_for(panels, loaded)
+    print()
+    print(coverage_mod.summarise(cover))
+
+    # Then the controls, because nothing after them means anything if they fail.
+    print()
+    control = ic_mod.controls(X, y)
+    print(control.summary())
+    control.check()
+
+    table = ic_mod.ic_table(X, y)
+    print()
+    print(f"Full-sample IC, {len(table)} factors")
+    print(ic_mod.format_ic_table(table))
+
+    split = ic_mod.split_half(X, y)
+    print()
+    print(split.summary())
+
+    out = loaded.paths.artifacts / "research"
+    out.mkdir(parents=True, exist_ok=True)
+    table.to_csv(out / "ic_full_sample.csv", index=False)
+    split.factors.to_csv(out / "ic_split_half.csv", index=False)
+    cover.to_csv(out / "coverage.csv", index=False)
+    print(f"\nwritten to {out}")
+    return 0
+
+
+# ─── Backtest ─────────────────────────────────────────────────────────────────
+
+
+def cmd_backtest(args: argparse.Namespace) -> int:
+    """Run the walk-forward backtest and write everything it produced."""
+    from usquant import pipeline
+    from usquant.data.store import Store
+
+    loaded = cfg.load()
+    store = Store(loaded.paths.raw)
+
+    print(f"running {args.start} to {args.end} ...")
+    outcome = pipeline.run(
+        store, loaded, start=args.start, end=args.end, initial_capital=args.capital
+    )
+    print()
+    print(pipeline.report(outcome, loaded))
+
+    stamp = pd.Timestamp.now().strftime("%Y%m%dT%H%M%S")
+    out = loaded.paths.artifacts / "backtest" / stamp
+    out.mkdir(parents=True, exist_ok=True)
+    outcome["coverage"].to_parquet(out / "coverage.parquet", index=False)
+    for kind, payload in outcome["results"].items():
+        payload["weights"].to_parquet(out / f"weights_{kind}.parquet")
+        payload["backtest"].equity.rename("equity").to_frame().to_parquet(
+            out / f"equity_{kind}.parquet"
+        )
+        payload["model"].predictions.rename("prediction").to_frame().to_parquet(
+            out / f"predictions_{kind}.parquet"
+        )
+    for name, curve in (outcome.get("benchmarks") or {}).items():
+        curve.rename("equity").to_frame().to_parquet(out / f"equity_benchmark_{name}.parquet")
+    print(f"\nwritten to {out}")
+    return 0
+
+
+# ─── Parser ───────────────────────────────────────────────────────────────────
+
+
+def _add_window(parser: argparse.ArgumentParser, *, default_start: str) -> None:
+    """Date bounds.
+
+    Deliberately arguments rather than YAML: these bound the local mirror or a
+    single study, and neither changes what the strategy does. Anything that
+    does belongs in config/strategy.yaml.
+    """
+    parser.add_argument(
+        "--start", default=default_start, help=f"first date (default {default_start})"
+    )
+    parser.add_argument(
+        "--end",
+        default=date.today().isoformat(),
+        help="last date (default today)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -107,23 +276,65 @@ def build_parser() -> argparse.ArgumentParser:
         "tables (default: all); one or more of prices, fundamentals, listings, actions, market_cap"
     )
 
-    p_sync = sub.add_parser("sync", help="mirror source tables locally (adapters pending)")
+    p_sync = sub.add_parser(
+        "sync",
+        help="mirror source tables locally",
+        description=(
+            "Fetch from SEC EDGAR (fundamentals, listings) and yfinance (prices) into the "
+            "local parquet mirror, then run the quality gate. Tables sync in dependency "
+            "order regardless of the order given: prices need the symbol list that listings "
+            "produces. A --full price sync over several thousand symbols is an hours-long "
+            "run; an incremental top-up from the stored sync state is minutes."
+        ),
+    )
     p_sync.add_argument("tables", nargs="*", help=table_help)
     p_sync.add_argument(
         "--full",
         action="store_true",
         help="refetch everything, ignoring stored sync state",
     )
+    _add_window(p_sync, default_start="2015-01-01")
     p_sync.set_defaults(func=cmd_sync)
 
     p_check = sub.add_parser("check", help="run the quality gate over the stored tables")
     p_check.add_argument("tables", nargs="*", help=table_help)
     p_check.set_defaults(func=cmd_check)
 
+    p_research = sub.add_parser(
+        "research",
+        help="factor ICs, multiple-testing correction, and the split-half test",
+        description=(
+            "Measure every registered factor over the whole sample, then test whether the "
+            "measurement survives being split in half. Runs an oracle and a noise control "
+            "first and refuses to report anything if either fails."
+        ),
+    )
+    _add_window(p_research, default_start="2015-01-01")
+    p_research.add_argument(
+        "--factors", nargs="*", help="restrict to these factors (default: the whole registry)"
+    )
+    p_research.set_defaults(func=cmd_research)
+
+    p_backtest = sub.add_parser(
+        "backtest",
+        help="run the walk-forward backtest",
+        description=(
+            "Load, model, allocate and simulate, then report against the configured "
+            "benchmarks. Coverage of the listed universe is printed first because it "
+            "qualifies every number after it."
+        ),
+    )
+    _add_window(p_backtest, default_start="2020-04-01")
+    p_backtest.add_argument(
+        "--capital", type=float, default=100_000.0, help="initial capital (default 100,000)"
+    )
+    p_backtest.set_defaults(func=cmd_backtest)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    _load_env()
     args = build_parser().parse_args(argv)
     return int(args.func(args))
 

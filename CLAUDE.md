@@ -12,14 +12,16 @@ capital, with the full loop automated (data ingest, factor computation, model
 retraining, order placement, reconciliation, monitoring).
 
 **Current status: built, tested, and shown not to work.** The full pipeline
-runs on real data. The strategy it implements returns about half of SPY with
-nearly double the drawdown, and the seventeen factors behind it show no
-predictive power that survives a split-sample test. No capital is at risk and
-none should be.
+runs on real data. The strategy earns slightly more than SPY while running 1.5
+times its volatility and twice its drawdown -- Sharpe 0.81 against 1.06 -- and
+none of the twenty factors behind it survives a multiple-testing correction or
+a split-sample test. No capital is at risk and none should be.
 
 **Read `docs/RESEARCH_LOG.md` before proposing an experiment.** It records what
-has been tested and what it showed, including the negative results. The factor
-library is a closed question; re-measuring it wastes a session.
+has been tested and what it showed, including the negative results. Two
+directions are closed and re-measuring either wastes a session: the original
+seventeen-factor library, and SEC Form 4 insider transactions -- built,
+measured over 3.4M transactions, and dead.
 
 The infrastructure being sound and the strategy being worthless are separate
 conclusions. Keep them separate.
@@ -86,6 +88,14 @@ one respect -- it is the primary record. Every company that ever filed is
 present, including ones that later delisted, and each filing carries its own
 filing date.
 
+**Insider transactions: SEC EDGAR Form 3/4/5.** The quarterly Insider
+Transactions Data Sets, structurally a sibling of the financial statement sets
+and about 8 MB a quarter. One rule carries this data: only transaction codes
+`P` and `S` -- open-market purchase and sale -- express a view. Grants,
+option exercises and tax withholding outnumber real trades roughly two to one
+and happen on vesting dates set years earlier, so aggregating them measures
+the compensation calendar. See `data/sources/form345.py`.
+
 **Prices: yfinance, with an optional Stooq bulk archive.** This is where free
 hurts, and the damage was measured rather than assumed. Of six companies that
 genuinely traded and then stopped -- SIVB, ATVI, TWTR, VMW, FRC, BBBY -- Yahoo
@@ -136,19 +146,26 @@ raw `close`. `close_adj` is rebased to the present, so filtering history with it
 applies a future adjustment factor to the past. This is a quiet lookahead that
 survives casual review.
 
+Both are prices and both must be positive. An adjusted close is the raw close
+times a strictly positive factor, so a zero is impossible -- and yfinance
+emits them anyway. Returns are computed from `close_adj`, so a zero becomes an
+infinite return, and one infinity dominates every cross-sectional statistic it
+reaches. Rejected at the adapter and checked by the gate.
+
 ## Layout
 
 ```
 config/          strategy.yaml, universe.yaml -- the only parameter definitions
 src/usquant/
   config.py      typed, validated loading of the above
-  data/          sources, local store, point-in-time joins, universe, coverage, quality gate
+  data/          sources, sync wiring, local store, point-in-time joins, universe, coverage, quality gate
   features/      factor registry and cross-sectional pipeline
   model/         purged walk-forward splits, fold-internal factor selection, training
   portfolio/     construct (shared by backtest and live), risk limits, cost model
   backtest/      vectorised engine and metrics
-  execution/     broker protocol, paper simulator, append-only ledger, daily runner
-  reporting/     tearsheets and dashboards
+  research/      IC measurement, multiple-testing correction, split-half test
+  execution/     empty. Broker protocol and ledger, if a strategy ever earns one
+  reporting/     empty
 tests/           imports src/usquant directly; no re-implementations
 data/            local source mirror (gitignored, reproducible)
 artifacts/       models, predictions, weights, reports (gitignored, reproducible)
@@ -165,8 +182,16 @@ uv run ruff format .        # format
 
 uv run usquant config       # print the loaded configuration
 uv run usquant check        # run the quality gate over the stored tables
-uv run usquant sync         # mirror sources locally (adapters not built yet)
+uv run usquant sync         # mirror sources locally, then gate what arrived
+uv run usquant research     # factor ICs, Bonferroni correction, split-half test
+uv run usquant backtest --start 2015-01-01   # walk-forward vs the benchmarks
 ```
+
+`--start` on `research` and `backtest` is the panel start, not the first test
+date. `model.train_months` is 60, so the first fold predicts five years in; a
+backtest started in 2020 produces four folds in 2025 rather than the twenty-five
+from 2020 that the research log reports. Performance is measured from the first
+rebalance, so the dead time before it does not quietly flatter the volatility.
 
 Python is pinned to 3.12 via `.python-version`. The system interpreter is
 3.14, which does not yet have reliable wheels across the scientific stack; do
@@ -187,6 +212,15 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
 - Do not look at backtest performance numbers before Phase 4. Seeing them early
   is how the previous project ended up tuning parameters against its own test
   set.
+- Every number that reaches `docs/RESEARCH_LOG.md` must be regenerable by a
+  committed command. The log once carried a full factor study and a backtest
+  produced by scripts that were never committed, so the conclusions could not
+  be re-derived, audited, or checked against a later change. An analysis
+  written in a scratch file is not a result.
+- A new factor is measured before it is traded, against a threshold written
+  down first. `usquant research` reports the Bonferroni correction next to the
+  t-statistics for this reason: with twenty factors, one clearing t > 2 is the
+  null hypothesis, not a finding.
 
 ## What exists
 
@@ -204,20 +238,33 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
 - `data.universe` -- point-in-time membership including delisted names, with
   the raw-close price screen.
 - `data.coverage` -- measures the survivorship gap the free price sources
-  leave. Must be reported alongside every result.
+  leave. Must be reported alongside every result. Its denominator must never
+  be built from a frame that has already dropped unresolvable companies; that
+  mistake has now been made three separate ways and each time it reported
+  near-perfect coverage. `pipeline.Panels` carries `all_fundamentals`
+  unresolved for this reason.
 - `data.quality` -- the gate. Missing rates, price sanity, date continuity,
   unexplained extreme moves, row-count regressions, and a check that `filed`
   really is a filing date.
 - `model.splits` -- purged walk-forward with fit/val, val/test, and embargo
   gaps.
+- `data.sync` -- which adapter serves which table, in dependency order. Prices
+  need the symbol list the listing register produces, so a sync that ran them
+  the other way round would fetch nothing and report success.
+- `research.ic` -- the measurement harness: IC table, Bonferroni threshold,
+  split-half persistence, and oracle/noise controls that raise rather than
+  warn. It reads the whole sample deliberately, which is legitimate only
+  because it answers "is there anything here" and never feeds a model.
+  Fold-internal selection stays in `model.selection`.
 
 ## Known limitations
 
 - **Survivorship bias is present and unremovable on free data.** Coverage of
-  the listed universe runs 72-88% over the backtest window, mean 75%. Of
-  companies that stopped filing, only 2.3% still resolve to a ticker. Backtest
-  returns are biased upward by an amount that can be bounded but not removed.
-  `data/coverage.py` measures it and its summary must appear on every result.
+  the investable universe runs 71-90% over the backtest window, mean 82% as
+  re-measured in August 2026. Of companies that stopped filing, only 2.3% still
+  resolve to a ticker. Backtest returns are biased upward by an amount that can
+  be bounded but not removed. `data/coverage.py` measures it and its summary
+  must appear on every result.
 - **Coverage decays going back in time**, so a longer backtest is worse, not
   better. This inverts the usual instinct.
 - **Market capitalisation is derived**, not sourced: price times the share
@@ -232,14 +279,20 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
 - **Stooq's per-symbol endpoint is dead** (JavaScript challenge as of August
   2026). yfinance is the working price source; the Stooq bulk archive still
   works via manual download.
-- No execution layer. `execution/` is empty; `usquant sync` refuses to run
-  because no source adapters are wired into it. Data was loaded by script.
+- No execution layer. `execution/` is empty. Building one for a strategy with
+  a worse Sharpe and twice the drawdown of an index fund would be building a
+  machine to lose money efficiently.
+- The SEC publishes its insider datasets a quarter or so behind the financial
+  statement sets, so `usquant sync insider` cannot always reach the same end
+  date as the rest.
 
 ## Testing approach
 
 Correctness rules are verified by mutation, not just by assertion. Breaking a
 guard must make a specific test fail. This has been checked for: the config
 guards, the `datekey` filter and the reportperiod-instead-of-datekey mistake,
-the raw-close price screen, adjusted-price returns, and the survivorship
-filter. When adding a rule, break it deliberately once and confirm something
-goes red.
+the raw-close price screen, adjusted-price returns, the survivorship filter,
+the coverage denominator, and the two rules that carry the insider data --
+open-market transaction codes only, and trailing windows over the filing date
+rather than the transaction date. When adding a rule, break it deliberately
+once and confirm something goes red.

@@ -52,6 +52,13 @@ class FactorInputs:
         market_cap: Daily market capitalisation.
         fundamentals: Point-in-time fundamentals, indexed by
             (as_of_date, ticker), already resolved by filing date.
+        insider: Long frame of Form 4 transactions, one row per reported trade,
+            carrying its own `filed` date. Unlike `fundamentals` this arrives
+            unresolved, because an insider factor is an aggregate over a
+            trailing window of filings rather than a snapshot of the latest
+            one -- so the window, not a join, is what enforces point-in-time
+            correctness. Every consumer must bucket on `filed` and never on
+            `trans_date`; see `usquant.data.sources.form345`.
     """
 
     dates: pd.DatetimeIndex
@@ -61,6 +68,9 @@ class FactorInputs:
     dollar_volume: pd.DataFrame
     market_cap: pd.DataFrame
     fundamentals: pd.DataFrame
+    # Defaulted so every existing construction site keeps working; a factor
+    # that needs it must handle the empty frame rather than assume presence.
+    insider: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     def fundamental(self, column: str) -> pd.DataFrame:
         """A fundamental field as a wide frame on the rebalance dates.

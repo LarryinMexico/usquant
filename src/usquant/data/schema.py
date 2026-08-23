@@ -153,6 +153,48 @@ ACTIONS = Table(
     date_column="date",
 )
 
+# Insider transactions, one row per reported non-derivative trade.
+#
+# From SEC Form 4. The row is a transaction; `filed` is when it became public,
+# `trans_date` is when it happened, and the gap between them is usually two
+# business days but is sometimes much longer. Point-in-time joins use `filed`,
+# for exactly the reason fundamentals use `filed` and not `period_end`.
+#
+# `trans_code` is what makes this table usable or useless. Only `P` and `S` --
+# open-market purchase and sale -- express a view about the price. Grants (`A`),
+# option exercises (`M`), tax withholding (`F`) and gifts (`G`) are the output
+# of a compensation schedule and vastly outnumber the discretionary trades.
+# Aggregating without filtering measures the vesting calendar.
+INSIDER = Table(
+    key="insider",
+    columns={
+        "accession": "str",
+        "trans_sk": "str",
+        "cik": "str",
+        "ticker": "str",
+        "filed": "date",
+        "period_of_report": "date",
+        "form": "str",
+        "owner_cik": "str",
+        "owner_relationship": "str",
+        "n_owners": "int",
+        "trans_date": "date",
+        "trans_code": "str",
+        "shares": "float",
+        "price": "float",
+        "acquired_disposed": "str",
+        "direct_indirect": "str",
+        "shares_owned_after": "float",
+    },
+    # NONDERIV_TRANS_SK is the SEC's own surrogate key for the transaction and
+    # is unique within a filing.
+    primary_key=("accession", "trans_sk"),
+    date_column="filed",
+    # An amendment is a later filing with its own filing date, so `filed`
+    # versions the table the same way it versions fundamentals.
+    version_column="filed",
+)
+
 # Daily market capitalisation, for the universe size screen.
 MARKET_CAP = Table(
     key="market_cap",
@@ -167,7 +209,7 @@ MARKET_CAP = Table(
 )
 
 ALL_TABLES: dict[str, Table] = {
-    table.key: table for table in (PRICES, FUNDAMENTALS, LISTINGS, ACTIONS, MARKET_CAP)
+    table.key: table for table in (PRICES, FUNDAMENTALS, LISTINGS, ACTIONS, MARKET_CAP, INSIDER)
 }
 
 

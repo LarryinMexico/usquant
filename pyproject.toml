@@ -59,9 +59,10 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-q --strict-markers"
 markers = [
-    # Tests requiring a real NASDAQ_DATA_LINK_API_KEY and network access.
+    # Tests that reach a real source over the network. Everything the project
+    # uses is free and keyless, so these need connectivity but no credentials.
     # Skipped by default; run with: uv run pytest -m live
-    "live: hits the real Sharadar API",
+    "live: hits a real data source over the network",
 ]
 
 [tool.ruff]

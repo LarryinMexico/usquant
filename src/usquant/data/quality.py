@@ -249,7 +249,16 @@ def check_row_count_drop(
 
 
 def check_price_sanity(prices: pd.DataFrame) -> list[Finding]:
-    """Prices must be positive and ordered: low <= close <= high."""
+    """Prices must be positive and ordered: low <= close <= high.
+
+    Both closes are checked, not just the raw one. `close_adj` is the raw close
+    scaled by a strictly positive adjustment factor, so a zero or negative
+    value is arithmetically impossible and means the source got it wrong. It
+    matters more than a bad raw close, not less: returns are computed from
+    `close_adj`, so a zero produces an infinite return, and one infinity is
+    enough to dominate any cross-sectional statistic it reaches -- the
+    standardised factor panel, the IC, the weights.
+    """
     if prices.empty:
         return [Finding("price_sanity", Severity.ERROR, "prices table is empty")]
 
@@ -263,6 +272,19 @@ def check_price_sanity(prices: pd.DataFrame) -> list[Finding]:
                 Severity.ERROR,
                 f"{len(nonpositive)} rows have a non-positive close",
                 nonpositive[["ticker", "date", "close"]],
+            )
+        )
+
+    nonpositive_adj = prices.loc[prices["close_adj"] <= 0]
+    if not nonpositive_adj.empty:
+        findings.append(
+            Finding(
+                "price_sanity",
+                Severity.ERROR,
+                f"{len(nonpositive_adj)} rows have a non-positive close_adj "
+                f"({nonpositive_adj['ticker'].nunique()} tickers); returns computed from "
+                f"these are infinite",
+                nonpositive_adj[["ticker", "date", "close", "close_adj"]],
             )
         )
 

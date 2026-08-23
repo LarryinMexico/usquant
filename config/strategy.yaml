@@ -100,3 +100,25 @@ labels:
   # Excess return is measured against this cross-sectional baseline.
   # One of: market_median, sector_median
   baseline: sector_median
+
+# ─── Reporting ────────────────────────────────────────────────────────────────
+reporting:
+  # What every result is compared against. Named here rather than in the
+  # reporting code because the choice of benchmark decides whether a strategy
+  # looks good, and a comparison that can drift is not a comparison.
+  #
+  # These are mirrored into the ordinary prices table by `usquant sync`, so the
+  # benchmark curve and the strategy curve come from the same source on the
+  # same dividend-adjusted convention. The previous project compared an
+  # unadjusted equity curve against an adjusted index, and a large part of its
+  # apparent underperformance was that mismatch rather than the strategy.
+  #
+  # SPY  cap-weighted S&P 500, the default retail alternative.
+  # RSP  equal-weight S&P 500. The honest comparison for a 40-name equal-ish
+  #      book, since cap-weighted indices carried a mega-cap concentration a
+  #      diversified portfolio structurally cannot match.
+  # IWB  Russell 1000, a broader large-cap reference.
+  benchmarks:
+    - SPY
+    - RSP
+    - IWB
