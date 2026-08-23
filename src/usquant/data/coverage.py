@@ -55,10 +55,48 @@ class CoverageThresholds:
         return "acceptable"
 
 
+def size_eligible(
+    fundamentals: pd.DataFrame,
+    as_of_date: pd.Timestamp,
+    min_assets: float,
+) -> set[str]:
+    """CIKs whose latest knowable filing reports total assets at or above a floor.
+
+    Assets stand in for market capitalisation, and the substitution is the
+    whole point rather than a compromise. Market cap is price times share
+    count, so it cannot be computed for a company no price source will serve --
+    which is precisely the population this measurement exists to count. Sizing
+    the denominator by market cap would therefore drop every missing company
+    and report near-perfect coverage, the same circularity that once made this
+    measurement read its own conclusion. Assets come from the filing and are
+    available for every filer, priced or not.
+
+    It is a rough proxy: a bank with $2B of assets is not a $2B company. It is
+    used to scale the denominator, never to select holdings, and the universe
+    itself still screens on real market capitalisation.
+
+    Point-in-time, like everything else here: only filings submitted on or
+    before `as_of_date` count, so a company that grew past the floor in 2024 is
+    not treated as large in 2016.
+    """
+    if fundamentals.empty or "assets" not in fundamentals.columns:
+        return set()
+
+    stamp = pd.Timestamp(as_of_date)
+    known = fundamentals.loc[fundamentals["filed"] <= stamp]
+    if known.empty:
+        return set()
+
+    latest = known.sort_values("filed").drop_duplicates("cik", keep="last")
+    return set(latest.loc[latest["assets"] >= min_assets, "cik"])
+
+
 def listed_denominator(
     listings: pd.DataFrame,
     as_of_date: pd.Timestamp,
     config: UniverseConfig,
+    *,
+    eligible_ciks: set[str] | None = None,
 ) -> set[str]:
     """Companies listed on a date, judged only on facts knowable for all of them.
 
@@ -78,11 +116,22 @@ def listed_denominator(
 
     Names are identified by CIK rather than ticker, since an unresolvable
     company has no ticker to be identified by.
+
+    Args:
+        eligible_ciks: Optional restriction to companies of investable size,
+            from `size_eligible`. Without it the denominator counts every
+            filer, including thousands of micro-caps that could never enter a
+            $2B universe -- which answers a real question, but not the question
+            "how much of what this strategy could have bought can be priced".
+            The unrestricted ratio runs a good ten points lower, so which one
+            is being reported has to be unambiguous.
     """
     stamp = pd.Timestamp(as_of_date)
     live = listings.loc[(listings["first_date"] <= stamp) & (listings["last_date"] >= stamp)]
     if config.categories:
         live = live.loc[live["category"].isin(config.categories)]
+    if eligible_ciks is not None:
+        live = live.loc[live["cik"].isin(eligible_ciks)]
     # Fall back to the CIK where no ticker resolves, so the row still counts.
     return set(
         live.apply(
@@ -100,6 +149,7 @@ def by_date(
     listings: pd.DataFrame,
     prices: pd.DataFrame,
     config: UniverseConfig,
+    fundamentals: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Coverage of the listed universe by the priced universe, per date.
 
@@ -112,17 +162,27 @@ def by_date(
         config: Universe rules, applied to the listed side only. The screens
             that need prices (level, liquidity) cannot be applied to names we
             have no prices for, so the denominator uses the screens that do
-            not: category, exchange, and the listing window.
+            not: category, the listing window, and -- when fundamentals are
+            supplied -- size.
+        fundamentals: Optional. When given, the denominator is restricted to
+            companies whose reported assets reach `config.min_market_cap`,
+            which scopes the measurement to companies the strategy could
+            actually have held. Strongly preferred: without it the ratio counts
+            micro-caps that no configured universe would ever admit, and
+            reports a bleaker number than the strategy's own exposure to the
+            gap. See `size_eligible` for why assets rather than market cap.
 
     Returns:
         One row per date with `listed`, `priced`, `missing` and `ratio`.
     """
     priced_tickers = set(prices["ticker"].unique()) if not prices.empty else set()
+    sized = fundamentals is not None and not fundamentals.empty
 
     rows = []
     for date in dates:
         stamp = pd.Timestamp(date)
-        listed = listed_denominator(listings, stamp, config)
+        eligible = size_eligible(fundamentals, stamp, config.min_market_cap) if sized else None
+        listed = listed_denominator(listings, stamp, config, eligible_ciks=eligible)
         # A name counts as priced only if it has a quote at or before the date,
         # not merely if the source knows the symbol.
         with_history = (

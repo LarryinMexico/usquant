@@ -235,3 +235,162 @@ def test_an_unresolvable_company_counts_as_uncovered(config):
     assert (result["listed"] == 2).all()
     assert (result["priced"] == 1).all()
     assert result["ratio"].iloc[0] == pytest.approx(0.5)
+
+
+# ─── Scoping the denominator to investable size ───────────────────────────────
+
+
+def _fundamentals_for_size() -> pd.DataFrame:
+    """Two companies: one always large, one that only grows large later."""
+    return fixtures.fundamentals(
+        [
+            {
+                "ticker": "BIG",
+                "cik": "0000000001",
+                "period_end": "2019-12-31",
+                "filed": "2020-02-15",
+                "assets": 5e9,
+            },
+            {
+                "ticker": "SMALL",
+                "cik": "0000000002",
+                "period_end": "2019-12-31",
+                "filed": "2020-02-15",
+                "assets": 1e8,
+            },
+            {
+                "ticker": "SMALL",
+                "cik": "0000000002",
+                "period_end": "2023-12-31",
+                "filed": "2024-02-15",
+                "assets": 9e9,
+            },
+        ]
+    )
+
+
+def test_the_size_floor_excludes_companies_too_small_to_hold(config):
+    """The denominator otherwise counts thousands of micro-caps a $2B universe
+    could never admit, and reports a bleaker gap than the strategy's own."""
+    eligible = coverage.size_eligible(
+        _fundamentals_for_size(), pd.Timestamp("2020-06-30"), min_assets=2e9
+    )
+    assert eligible == {"0000000001"}
+
+
+def test_the_size_floor_is_point_in_time(config):
+    """A company that grew past the floor in 2024 was not large in 2020.
+    Judging it on its latest filing would size the whole history by what each
+    company eventually became -- the same lookahead the market-cap derivation
+    in the pipeline exists to avoid."""
+    fundamentals = _fundamentals_for_size()
+    early = coverage.size_eligible(fundamentals, pd.Timestamp("2020-06-30"), min_assets=2e9)
+    late = coverage.size_eligible(fundamentals, pd.Timestamp("2024-06-30"), min_assets=2e9)
+    assert "0000000002" not in early
+    assert "0000000002" in late
+
+
+def test_a_filing_not_yet_submitted_cannot_make_a_company_large(config):
+    """The floor reads `filed`, not `period_end`. The 2023 figures existed as
+    of 2023-12-31 but were not public until February."""
+    fundamentals = _fundamentals_for_size()
+    assert "0000000002" not in coverage.size_eligible(
+        fundamentals, pd.Timestamp("2024-01-15"), min_assets=2e9
+    )
+
+
+def test_size_uses_assets_because_unpriced_companies_have_no_market_cap(config):
+    """The substitution is the point. Market cap needs a price, and companies
+    with no price are exactly what this measurement counts -- sizing by market
+    cap would drop them all and report near-perfect coverage, which is the
+    circularity that once made this measurement read its own conclusion."""
+    fundamentals = _fundamentals_for_size()
+    eligible = coverage.size_eligible(fundamentals, pd.Timestamp("2020-06-30"), min_assets=2e9)
+    assert eligible, "a company with no price must still be sizeable from its filing"
+
+
+def test_restricting_by_size_raises_measured_coverage(config):
+    sized = dataclasses.replace(config, min_market_cap=2e9)
+    """Small companies are much less likely to be priced, so scoping the
+    denominator to investable size moves the ratio up. Both numbers are real;
+    they answer different questions, and which one is reported must not be
+    accidental."""
+    listings = fixtures.listings(
+        [
+            {"ticker": "BIG", "cik": "0000000001", "first_date": "2015-01-02"},
+            {"ticker": "SMALL", "cik": "0000000002", "first_date": "2015-01-02"},
+        ]
+    )
+    # Only the large company can be priced.
+    prices = fixtures.prices([{"ticker": "BIG", "date": "2020-06-30"}])
+    dates = [pd.Timestamp("2020-06-30")]
+
+    unrestricted = coverage.by_date(dates, listings=listings, prices=prices, config=sized)
+    restricted = coverage.by_date(
+        dates,
+        listings=listings,
+        prices=prices,
+        config=sized,
+        fundamentals=_fundamentals_for_size(),
+    )
+
+    assert unrestricted.iloc[0]["ratio"] == 0.5
+    assert restricted.iloc[0]["ratio"] == 1.0
+
+
+def test_the_size_floor_must_not_be_fed_a_ticker_resolved_frame(config):
+    """The circularity, arrived at from a second direction.
+
+    `pipeline.load` drops fundamentals rows whose CIK does not resolve to a
+    ticker, which is right for the factor pipeline and is very nearly the
+    definition of "delisted". Hand that frame to the size floor and every
+    company without a ticker vanishes from the denominator -- so the
+    measurement counts only names it can price and reports near-perfect
+    coverage no matter how much history is missing.
+
+    Section 1 of the research log records this same failure reached through
+    `universe.listed_on`, where it turned a real 75% into a reported 82.8%.
+    Here it turned it into 99.2%.
+    """
+    sized = dataclasses.replace(config, min_market_cap=2e9)
+    listings = fixtures.listings(
+        [
+            {"ticker": "ALIVE", "cik": "0000000001", "first_date": "2015-01-02"},
+            # Delisted: still in the register, no ticker the SEC will resolve.
+            {"ticker": "", "cik": "0000000002", "first_date": "2015-01-02"},
+        ]
+    )
+    prices = fixtures.prices([{"ticker": "ALIVE", "date": "2020-06-30"}])
+    fundamentals = fixtures.fundamentals(
+        [
+            {
+                "ticker": "ALIVE",
+                "cik": "0000000001",
+                "period_end": "2019-12-31",
+                "filed": "2020-02-15",
+                "assets": 5e9,
+            },
+            {
+                "ticker": "",
+                "cik": "0000000002",
+                "period_end": "2019-12-31",
+                "filed": "2020-02-15",
+                "assets": 5e9,
+            },
+        ]
+    )
+    dates = [pd.Timestamp("2020-06-30")]
+
+    honest = coverage.by_date(
+        dates, listings=listings, prices=prices, config=sized, fundamentals=fundamentals
+    )
+    assert honest.iloc[0]["listed"] == 2
+    assert honest.iloc[0]["ratio"] == 0.5, "the unpriceable company is the gap being measured"
+
+    # What the bug did: the same call, given only the rows that resolved.
+    resolved_only = fundamentals.loc[fundamentals["ticker"].str.len() > 0]
+    circular = coverage.by_date(
+        dates, listings=listings, prices=prices, config=sized, fundamentals=resolved_only
+    )
+    assert circular.iloc[0]["ratio"] == 1.0, "this is the wrong answer the guard exists to prevent"
+    assert honest.iloc[0]["ratio"] < circular.iloc[0]["ratio"]

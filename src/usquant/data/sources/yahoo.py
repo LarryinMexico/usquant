@@ -35,6 +35,16 @@ class YahooSource:
         start: Earliest date to request.
         batch_size: Symbols per download call. yfinance batches internally;
             smaller batches isolate a failure to fewer names.
+        backfill: Symbols to fetch from `start` even on an incremental sync.
+
+    On `backfill`, because the failure it prevents is silent: an incremental
+    sync asks for sessions after the last one stored, which is right for
+    symbols already in the mirror and wrong for a symbol being added. A ticker
+    that first appears in the register today would otherwise arrive with two
+    days of history, pass every quality check -- two days is a plausible
+    amount of data for a new listing -- and then fail every trailing factor and
+    the minimum-history screen for a year. The caller knows which symbols are
+    new; this class does not, so it has to be told.
     """
 
     def __init__(
@@ -43,10 +53,12 @@ class YahooSource:
         *,
         start: pd.Timestamp | str = "2000-01-01",
         batch_size: int = 100,
+        backfill: set[str] | None = None,
     ) -> None:
         self.tickers = list(tickers)
         self.start = pd.Timestamp(start)
         self.batch_size = batch_size
+        self.backfill = set(backfill or ())
         self.unavailable: list[str] = []
 
     def fetch(self, table: schema.Table, since: pd.Timestamp | None = None) -> pd.DataFrame:
@@ -58,12 +70,18 @@ class YahooSource:
         except ImportError as exc:  # pragma: no cover - declared dependency
             raise SourceError("yfinance is not installed; run `uv sync --all-extras`") from exc
 
-        start = max(self.start, pd.Timestamp(since)) if since is not None else self.start
+        incremental = max(self.start, pd.Timestamp(since)) if since is not None else self.start
+
+        # Symbols already in the mirror need only the increment; symbols being
+        # added need everything, or they arrive with a stub of recent history.
+        known = [t for t in self.tickers if t not in self.backfill]
+        new = [t for t in self.tickers if t in self.backfill]
 
         self.unavailable = []
         frames = []
-        for batch in _batched(self.tickers, self.batch_size):
-            frames.extend(self._fetch_batch(yfinance, batch, start))
+        for symbols, from_date in ((known, incremental), (new, self.start)):
+            for batch in _batched(symbols, self.batch_size):
+                frames.extend(self._fetch_batch(yfinance, batch, from_date))
 
         if not frames:
             return empty(schema.PRICES)
@@ -126,6 +144,14 @@ def _extract(raw: pd.DataFrame, yahoo_symbol: str, ticker: str) -> pd.DataFrame 
     # stops doing so, fall back to Close and accept the loss of dividends
     # rather than crash the run.
     adjusted = frame["Adj Close"] if "Adj Close" in frame.columns else frame["Close"]
+    # An adjusted close is the raw close times a strictly positive factor, so a
+    # zero or negative one is not a cheap price -- it is a broken adjustment,
+    # and Yahoo does emit them. Left alone it yields an infinite return, which
+    # then dominates every cross-sectional statistic downstream. Missing is the
+    # honest value: the raw close is still good, so the row stays and only the
+    # return is undefined.
+    adjusted = pd.to_numeric(adjusted, errors="coerce")
+    adjusted = adjusted.where(adjusted > 0)
 
     out = pd.DataFrame(
         {
@@ -135,7 +161,7 @@ def _extract(raw: pd.DataFrame, yahoo_symbol: str, ticker: str) -> pd.DataFrame 
             "high": pd.to_numeric(frame["High"], errors="coerce"),
             "low": pd.to_numeric(frame["Low"], errors="coerce"),
             "close": pd.to_numeric(frame["Close"], errors="coerce"),
-            "close_adj": pd.to_numeric(adjusted, errors="coerce"),
+            "close_adj": adjusted,
             "volume": pd.to_numeric(frame["Volume"], errors="coerce"),
             "source": SOURCE_NAME,
         }

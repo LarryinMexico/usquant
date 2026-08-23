@@ -58,6 +58,9 @@ def panel(seed: int = 0) -> FactorInputs:
                     "operating_cash_flow": 200.0 + 5 * i,
                     "capex": -50.0 - i,
                     "gross_profit": 400.0 + 8 * i,
+                    # Present because market cap is derived from it, so any
+                    # name missing it already fails the universe size screen.
+                    "shares_diluted": 1_000_000.0 + 10_000 * i,
                 }
             )
     fundamentals = pd.DataFrame(rows).set_index(["as_of_date", "ticker"]).sort_index()
@@ -70,7 +73,48 @@ def panel(seed: int = 0) -> FactorInputs:
         dollar_volume=close_adj * volume,
         market_cap=market_cap,
         fundamentals=fundamentals,
+        insider=insider_filings(rng),
     )
+
+
+def insider_filings(rng: np.random.Generator) -> pd.DataFrame:
+    """Form 4 transactions spread across the sample.
+
+    Deliberately messy in the ways the real data is: a mix of open-market and
+    compensation codes, some amendments, and a filing lag that is usually two
+    days and occasionally months.
+    """
+    rows = []
+    codes = ["P", "S", "A", "M", "F", "G"]
+    for day in pd.bdate_range(SESSIONS[0], SESSIONS[-1], freq="7D"):
+        for i, ticker in enumerate(TICKERS):
+            if rng.random() > 0.35:
+                continue
+            lag = int(rng.choice([2, 2, 2, 3, 45, 160]))
+            rows.append(
+                {
+                    "accession": f"{ticker}-{day:%Y%m%d}",
+                    "trans_sk": f"{i}",
+                    "cik": f"{1000 + i:010d}",
+                    "ticker": ticker,
+                    "filed": day + pd.Timedelta(days=lag),
+                    "period_of_report": day,
+                    "form": "4/A" if rng.random() < 0.05 else "4",
+                    "owner_cik": f"{9000 + int(rng.integers(0, 4)):010d}",
+                    "owner_relationship": str(
+                        rng.choice(["Officer", "Director", "TenPercentOwner"])
+                    ),
+                    "n_owners": 1,
+                    "trans_date": day,
+                    "trans_code": str(rng.choice(codes)),
+                    "shares": float(rng.integers(100, 50_000)),
+                    "price": float(rng.uniform(10, 200)),
+                    "acquired_disposed": "A",
+                    "direct_indirect": "D",
+                    "shares_owned_after": 100_000.0,
+                }
+            )
+    return pd.DataFrame(rows)
 
 
 # ─── The property that sweeps every factor ────────────────────────────────────
@@ -108,6 +152,16 @@ def test_no_factor_can_see_the_future():
     corrupted_volume = clean.volume.copy()
     corrupted_volume.loc[future] = corrupted_volume.loc[future] * 1000
 
+    # Insider filings after the cut are inflated too. Without this the insider
+    # factors pass the sweep for free -- and their trailing aggregation over
+    # filing dates is exactly where a leak would live, since bucketing on
+    # `trans_date` instead of `filed` would pull months of later filings back
+    # across the cut.
+    corrupted_insider = clean.insider.copy()
+    later = corrupted_insider["filed"] > cut
+    corrupted_insider.loc[later, "shares"] *= 10_000
+    corrupted_insider.loc[later, "price"] *= 100
+
     dirty = FactorInputs(
         dates=clean.dates,
         close_adj=corrupted_close,
@@ -116,6 +170,7 @@ def test_no_factor_can_see_the_future():
         dollar_volume=corrupted_close * corrupted_volume,
         market_cap=corrupted_close * 1e7,
         fundamentals=clean.fundamentals,
+        insider=corrupted_insider,
     )
 
     before_cut = clean.dates[clean.dates <= cut]

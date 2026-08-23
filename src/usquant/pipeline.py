@@ -65,7 +65,18 @@ def sic_to_sector(code) -> str:
 
 @dataclass
 class Panels:
-    """Every wide frame the rest of the run needs, aligned on one calendar."""
+    """Every wide frame the rest of the run needs, aligned on one calendar.
+
+    Fundamentals appear twice, and the distinction is load-bearing rather than
+    an optimisation. `fundamentals` is resolved to tickers, because a factor
+    can only be computed for a name there are prices for. `all_fundamentals`
+    is not, because measuring what is *missing* must not start from a frame
+    that has already dropped the missing. Feeding the resolved frame to
+    `data.coverage` scopes the denominator to survivors and reports coverage
+    near a hundred per cent no matter how much history is absent -- the same
+    circularity recorded in RESEARCH_LOG section 1, arrived at from a
+    different direction.
+    """
 
     dates: pd.DatetimeIndex
     close: pd.DataFrame
@@ -75,13 +86,22 @@ class Panels:
     market_cap: pd.DataFrame
     listings: pd.DataFrame
     fundamentals: pd.DataFrame
+    insider: pd.DataFrame
     sectors: pd.Series
+    # Fundamentals before ticker resolution drops anything. Required rather
+    # than defaulted: a caller who forgets it would get an empty frame, and an
+    # empty frame silently disables the size floor in `data.coverage` instead
+    # of failing.
+    all_fundamentals: pd.DataFrame
 
 
 def load(store: Store, start: str, end: str, frequency: str = "ME") -> Panels:
     prices = store.read(schema.PRICES)
     listings = store.read(schema.LISTINGS)
     fundamentals = store.read(schema.FUNDAMENTALS)
+    # Optional: the factor library handles an empty frame, so a store without
+    # insider data runs the other seventeen factors rather than failing.
+    insider = store.read(schema.INSIDER) if store.exists(schema.INSIDER) else pd.DataFrame()
 
     if prices.empty:
         raise RuntimeError("no prices in the store; run the price load first")
@@ -95,7 +115,13 @@ def load(store: Store, start: str, end: str, frequency: str = "ME") -> Panels:
     volume = wide("volume")
     dates = pd.date_range(start, end, freq=frequency)
 
-    # Fundamentals are keyed by CIK; everything else by ticker.
+    # Fundamentals are keyed by CIK; everything else by ticker. Resolving the
+    # ticker drops every company the SEC's current mapping cannot resolve --
+    # which is, almost exactly, the set of companies that delisted. That is
+    # correct for the factor pipeline, which can only compute factors for names
+    # it has prices for, and catastrophic for anything measuring what is
+    # missing. The unresolved frame is kept for the latter.
+    all_fundamentals = fundamentals
     ticker_of = listings.set_index("cik")["ticker"]
     fundamentals = fundamentals.assign(ticker=fundamentals["cik"].map(ticker_of))
     fundamentals = fundamentals.loc[fundamentals["ticker"].astype(str).str.len() > 0]
@@ -113,8 +139,21 @@ def load(store: Store, start: str, end: str, frequency: str = "ME") -> Panels:
         market_cap=_market_cap(close, fundamentals, dates),
         listings=listings,
         fundamentals=fundamentals,
+        insider=_insider_in_window(insider, start, end),
         sectors=sectors,
+        all_fundamentals=all_fundamentals,
     )
+
+
+def _insider_in_window(insider: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
+    """Insider filings inside the study window.
+
+    Trimmed on `filed`, never on `trans_date`: the filing date is when the
+    trade became public and is the only date a trailing window may be built on.
+    """
+    if insider.empty:
+        return insider
+    return insider.loc[(insider["filed"] >= start) & (insider["filed"] <= end)]
 
 
 def _market_cap(
@@ -167,6 +206,7 @@ def features_and_labels(panels: Panels, config: Config, members: dict) -> tuple:
         dollar_volume=panels.dollar_volume,
         market_cap=panels.market_cap,
         fundamentals=pit.as_of_many(panels.fundamentals, panels.dates),
+        insider=panels.insider,
     )
 
     raw = REGISTRY.compute_all(inputs)
@@ -187,6 +227,81 @@ def features_and_labels(panels: Panels, config: Config, members: dict) -> tuple:
         sectors=panels.sectors,
     )
     return X.dropna(how="all"), y
+
+
+def _traded_index(equity, results: dict):
+    """Sessions from the first rebalance onward.
+
+    The engine simulates the whole panel, so everything before the first fold's
+    first rebalance is the book sitting in cash -- not a decision the strategy
+    made, and not something it should be judged on. Reporting across it drags
+    CAGR and volatility toward zero and shrinks the drawdown, by an amount that
+    depends only on how much history the caller asked to load. A `--start` five
+    years earlier would otherwise make the same strategy look calmer and worse
+    at once.
+
+    The benchmark uses this index too, so both sides are measured over the same
+    window.
+    """
+    if equity is None or equity.empty:
+        return None
+    starts = [
+        payload["weights"].index.min()
+        for payload in results.values()
+        if not payload["weights"].empty
+    ]
+    if not starts:
+        return None
+    return equity.index[equity.index >= min(starts)]
+
+
+def coverage_for(panels: Panels, config: Config) -> pd.DataFrame:
+    """The survivorship gap for this panel, per rebalance date.
+
+    The only sanctioned way to measure coverage from a loaded panel, for the
+    same reason `portfolio.construct` is the only way to turn signals into
+    weights: there are two fundamentals frames on `Panels` and only one of them
+    gives the right answer. Passing the ticker-resolved frame scopes the
+    denominator to survivors and reports coverage near a hundred per cent --
+    silently, and in the flattering direction. Building the call by hand at
+    each site is how that happened.
+    """
+    price_rows = panels.close.stack(future_stack=True).rename("close").reset_index()
+    price_rows.columns = ["date", "ticker", "close"]
+    return coverage_mod.by_date(
+        panels.dates,
+        listings=panels.listings,
+        prices=price_rows,
+        config=config.universe,
+        fundamentals=panels.all_fundamentals,
+    )
+
+
+def benchmark_curves(
+    panels: Panels, config: Config, index: pd.Index, initial_capital: float
+) -> dict[str, pd.Series]:
+    """Buy and hold each configured benchmark over the backtest's own window.
+
+    Drawn from the same price table, on the same dividend-adjusted column, as
+    the strategy. That is the whole point of mirroring benchmarks alongside the
+    universe rather than fetching them separately at report time: the previous
+    project compared an unadjusted equity curve against an adjusted index, and
+    a large part of its apparent underperformance was that mismatch rather than
+    anything the strategy did.
+
+    A benchmark the price mirror does not carry is omitted rather than
+    substituted. A comparison silently drawn against a different index is worse
+    than no comparison.
+    """
+    curves: dict[str, pd.Series] = {}
+    for ticker in config.strategy.reporting.benchmarks:
+        if ticker not in panels.close_adj.columns:
+            continue
+        series = panels.close_adj[ticker].reindex(index).ffill().dropna()
+        if series.empty or series.iloc[0] <= 0:
+            continue
+        curves[ticker] = series / series.iloc[0] * initial_capital
+    return curves
 
 
 def run(
@@ -230,13 +345,24 @@ def run(
         )
         results[kind] = {"model": outcome, "weights": weight_frame, "backtest": backtest}
 
-    price_rows = panels.close.stack(future_stack=True).rename("close").reset_index()
-    price_rows.columns = ["date", "ticker", "close"]
-    cover = coverage_mod.by_date(
-        panels.dates, listings=panels.listings, prices=price_rows, config=config.universe
+    cover = coverage_for(panels, config)
+
+    # Benchmarks span whichever sessions the strategy actually traded, so the
+    # comparison covers the same window rather than a more flattering one.
+    any_equity = next((p["backtest"].equity for p in results.values()), None)
+    traded = _traded_index(any_equity, results)
+    benchmarks = (
+        benchmark_curves(panels, config, traded, initial_capital) if traded is not None else {}
     )
 
-    return {"panels": panels, "folds": folds, "coverage": cover, "results": results}
+    return {
+        "panels": panels,
+        "folds": folds,
+        "coverage": cover,
+        "results": results,
+        "benchmarks": benchmarks,
+        "traded": traded,
+    }
 
 
 def _construct(scores: pd.Series, config: Config, sectors: pd.Series, held) -> pd.Series:
@@ -251,7 +377,17 @@ def report(outcome: dict, config: Config) -> str:
     """The write-up, with the caveats first because they qualify everything."""
     lines: list[str] = []
 
+    # Coverage is summarised over the window the results actually cover. The
+    # panel reaches back further -- five years of it exist only to train the
+    # first fold -- and coverage decays going back, so summarising the panel
+    # attaches a bleaker caveat than the traded period earned. The caveat has
+    # to describe the thing it qualifies.
     cover = outcome["coverage"]
+    traded = outcome.get("traded")
+    if traded is not None and len(traded):
+        window = cover.loc[cover["date"] >= traded[0]]
+        if not window.empty:
+            cover = window
     lines.append(coverage_mod.summarise(cover))
     lines.append("")
 
@@ -267,17 +403,49 @@ def report(outcome: dict, config: Config) -> str:
         lines.append("No model produced predictions.")
         return "\n".join(lines)
 
-    lines.append("Out-of-sample performance")
+    traded = outcome.get("traded")
+    if traded is not None and len(traded):
+        lines.append(
+            f"Out-of-sample performance, {traded[0]:%Y-%m} to {traded[-1]:%Y-%m} "
+            f"(from the first rebalance; earlier sessions are cash, not a decision)"
+        )
+    else:
+        lines.append("Out-of-sample performance")
     lines.append(f"  {'model':<10} {'CAGR':>8} {'vol':>8} {'Sharpe':>8} {'maxDD':>8} {'cost':>10}")
     for kind, payload in outcome["results"].items():
         bt = payload["backtest"]
-        stats = metrics.performance(bt.equity, bt.initial_capital)
+        equity = bt.equity if traded is None else bt.equity.reindex(traded).dropna()
+        stats = metrics.performance(equity, equity.iloc[0] if len(equity) else None)
         lines.append(
             f"  {kind:<10} {stats.cagr:>7.1%} {stats.volatility:>8.1%} "
             f"{stats.sharpe:>8.2f} {stats.max_drawdown:>8.1%} {bt.total_cost:>10,.0f}"
         )
 
     first = next(iter(outcome["results"].values()))["backtest"]
+
+    benchmarks = outcome.get("benchmarks") or {}
+    if benchmarks:
+        lines.append("")
+        lines.append("Benchmarks over the same window, buy and hold")
+        for name, curve in benchmarks.items():
+            stats = metrics.performance(curve, first.initial_capital)
+            lines.append(
+                f"  {name:<10} {stats.cagr:>7.1%} {stats.volatility:>8.1%} "
+                f"{stats.sharpe:>8.2f} {stats.max_drawdown:>8.1%}"
+            )
+        missing = [b for b in config.strategy.reporting.benchmarks if b not in benchmarks]
+        if missing:
+            lines.append(
+                f"  (no price history for {', '.join(missing)}; "
+                f"run `usquant sync prices` to mirror them)"
+            )
+    else:
+        lines.append("")
+        lines.append(
+            "No benchmark prices are mirrored, so this result is not compared to anything. "
+            "Run `usquant sync prices`."
+        )
+
     lines.append("")
     lines.append("Caveats")
     lines.extend(f"  - {c}" for c in first.caveats)

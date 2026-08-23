@@ -81,6 +81,7 @@ def _strategy_dict(**overrides) -> dict:
             "n_factors": 12,
         },
         "labels": {"horizon_months": 1, "baseline": "sector_median"},
+        "reporting": {"benchmarks": ["SPY", "RSP", "IWB"]},
     }
     for section, values in overrides.items():
         base[section] = {**base[section], **values}
@@ -158,3 +159,24 @@ def test_rejects_invalid_label_baseline(tmp_path):
 def test_missing_file_is_a_config_error(tmp_path):
     with pytest.raises(cfg.ConfigError, match="not found"):
         cfg.load_strategy(tmp_path / "does_not_exist.yaml")
+
+
+# ─── Benchmarks ───────────────────────────────────────────────────────────────
+
+
+def test_rejects_empty_benchmarks(tmp_path):
+    """A result compared against nothing is not a result. The previous project
+    reported a CAGR with no benchmark on the same page for months."""
+    with pytest.raises(cfg.ConfigError, match="benchmarks"):
+        _load_from(tmp_path, _strategy_dict(reporting={"benchmarks": []}))
+
+
+def test_rejects_duplicate_benchmarks(tmp_path):
+    with pytest.raises(cfg.ConfigError, match="duplicates"):
+        _load_from(tmp_path, _strategy_dict(reporting={"benchmarks": ["SPY", "SPY"]}))
+
+
+def test_benchmarks_load_as_a_tuple(tmp_path):
+    """Immutable, so a report cannot quietly append a flattering comparison."""
+    loaded = _load_from(tmp_path, _strategy_dict())
+    assert loaded.reporting.benchmarks == ("SPY", "RSP", "IWB")

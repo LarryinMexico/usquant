@@ -33,6 +33,6 @@ jobs:
       - name: Format
         run: uv run ruff format --check .
 
-      # Tests marked `live` need a Sharadar API key and are excluded here.
+      # Tests marked `live` reach the network and are excluded here.
       - name: Test
         run: uv run pytest -m "not live"

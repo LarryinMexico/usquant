@@ -9,8 +9,10 @@ Importing this module is what populates the registry.
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
+from usquant.data.sources.form345 import OPEN_MARKET_CODES
 from usquant.features.registry import FactorInputs, as_of_sample, factor, safe_divide
 
 # Trading days. Approximate by construction: the point is a consistent lookback
@@ -234,3 +236,221 @@ def log_market_cap(inputs: FactorInputs) -> pd.DataFrame:
         index=capitalisation.index,
         columns=capitalisation.columns,
     )
+
+
+# ─── Insider transactions ─────────────────────────────────────────────────────
+#
+# Form 4 discloses what officers, directors and large holders bought and sold.
+# The premise is narrow and worth stating exactly, because a wider reading of it
+# is what makes this data misleading: an insider who buys shares on the open
+# market with their own money has expressed a view, and nothing else in the
+# filing has.
+#
+# Three filters carry that premise, and dropping any one of them turns the
+# signal into something else entirely:
+#
+# 1. **Open-market codes only.** Grants, option exercises and shares withheld
+#    for tax outnumber real trades by roughly two to one, and they happen on
+#    vesting dates chosen years earlier. Aggregating them measures the
+#    compensation calendar -- which is genuinely seasonal and genuinely
+#    persistent, and has nothing to do with the price.
+# 2. **Originals, not amendments.** A `4/A` restates a filing already counted.
+# 3. **Trailing windows over the FILING date.** The trade is public when the
+#    form lands, not when it happened. The median lag is two days, which is why
+#    this looks safe to ignore; the 99th percentile is 165.
+#
+# All three are enforced in `_insider_events`, which every factor below goes
+# through. There is no second path.
+
+# Relationships that carry the premise. A ten-percent owner is excluded: their
+# trades are position management by an institution, not a manager's view of
+# their own company.
+INSIDER_ROLES = ("Officer", "Director")
+
+BUY, SELL = "P", "S"
+
+
+def _insider_events(inputs: FactorInputs) -> pd.DataFrame:
+    """Open-market trades by officers and directors, bucketed by rebalance date.
+
+    Returns a long frame with a `period` column: the index of the first
+    rebalance date at or after the filing date. A transaction filed on the
+    rebalance date itself is knowable that day and lands in that bucket;
+    anything filed later cannot reach it. That is what makes every window built
+    on top of this point-in-time correct, so it is done once, here.
+    """
+    frame = inputs.insider
+    if frame is None or frame.empty or len(inputs.dates) == 0:
+        return pd.DataFrame(columns=["period", "ticker", "owner_cik", "code", "shares", "dollars"])
+
+    form = frame["form"].astype(str)
+    role = frame["owner_relationship"].astype(str)
+    keep = (
+        frame["trans_code"].isin(OPEN_MARKET_CODES)
+        & ~form.str.endswith("/A")
+        & role.str.contains("|".join(INSIDER_ROLES), regex=True)
+        & frame["ticker"].astype(str).str.len().gt(0)
+    )
+    frame = frame.loc[keep]
+    if frame.empty:
+        return pd.DataFrame(columns=["period", "ticker", "owner_cik", "code", "shares", "dollars"])
+
+    dates = pd.DatetimeIndex(inputs.dates)
+    period = np.searchsorted(dates.to_numpy(), frame["filed"].to_numpy(), side="left")
+
+    shares = pd.to_numeric(frame["shares"], errors="coerce")
+    price = pd.to_numeric(frame["price"], errors="coerce")
+    events = pd.DataFrame(
+        {
+            "period": period,
+            "ticker": frame["ticker"].astype(str).to_numpy(),
+            "owner_cik": frame["owner_cik"].astype(str).to_numpy(),
+            "code": frame["trans_code"].astype(str).to_numpy(),
+            "shares": shares.to_numpy(),
+            # A trade reported at a price of zero is not a purchase at a
+            # bargain; it is a price the filer did not state. Left out of the
+            # dollar figures rather than counted as free.
+            "dollars": (shares * price.where(price > 0)).to_numpy(),
+        }
+    )
+    # Filings after the last rebalance date have nowhere to go.
+    return events.loc[events["period"] < len(dates)].dropna(subset=["shares"])
+
+
+def _rolling_sum(events: pd.DataFrame, column: str, code: str, inputs: FactorInputs, months: int):
+    """Sum `column` over the trailing `months` rebalance periods, per ticker."""
+    dates = pd.DatetimeIndex(inputs.dates)
+    subset = events.loc[events["code"] == code]
+    wide = subset.pivot_table(
+        index="period", columns="ticker", values=column, aggfunc="sum"
+    ).reindex(index=range(len(dates)))
+    rolled = wide.rolling(months, min_periods=1).sum()
+    rolled.index = dates
+    # Fill after widening to the full ticker set, not before. A ticker with no
+    # trades on this side has none anywhere in the frame, so filling first
+    # leaves its column missing and `bought - sold` silently returns nothing
+    # for every name that only ever bought or only ever sold. Whether zero is
+    # the right value at a given date is decided by `_observed`, not here.
+    return rolled.reindex(columns=inputs.close_adj.columns).fillna(0.0)
+
+
+def _observed(inputs: FactorInputs) -> pd.DataFrame:
+    """True where the Form 4 record actually covers a date.
+
+    Three situations look identical once the aggregates are computed, and only
+    two of them mean zero:
+
+    - The company's insiders traded nothing. Zero net buying, and that is
+      information -- marking it missing would throw it away.
+    - The company's insiders only received grants and exercised options. Also
+      zero open-market buying, for the same reason.
+    - The date is outside the span of loaded filings. Nothing is known either
+      way, and filling zero here would invent a fact about every company at
+      once.
+
+    Both ends of the span matter, and the later one is the easier to miss. The
+    SEC publishes insider datasets a quarter or so behind the financial
+    statement sets, so the insider record routinely stops months before the
+    price history does. Treating that trailing window as "nobody bought
+    anything" would hand the model a confident zero for precisely the recent
+    stretch a live deployment would trade against -- the same shape as the bug
+    that once made the universe go empty for every recent date.
+
+    Coverage is judged on the raw filing record, not on the filtered trades. A
+    company that appears only as a grant is still a company the record covers;
+    deriving coverage from the surviving open-market rows would make its
+    silence indistinguishable from the data not existing.
+    """
+    dates = pd.DatetimeIndex(inputs.dates)
+    grid = pd.DataFrame(False, index=dates, columns=inputs.close_adj.columns)
+
+    frame = inputs.insider
+    if frame is None or frame.empty or len(dates) == 0:
+        return grid
+
+    filed = pd.to_datetime(frame["filed"], errors="coerce").dropna()
+    if filed.empty:
+        return grid
+    grid.loc[(dates >= filed.min()) & (dates <= filed.max())] = True
+    return grid
+
+
+@factor(
+    "insider_net_buy_6m",
+    category="insider",
+    description="Open-market shares bought less sold by officers and directors over six months, over shares outstanding.",
+)
+def insider_net_buy_6m(inputs: FactorInputs) -> pd.DataFrame:
+    """Net insider buying, scaled by the share count that was public.
+
+    Scaling matters: a hundred thousand shares is a conviction trade at a small
+    company and a rounding error at a large one, and the universe spans both.
+
+    Only 53% of filings report a diluted share count, which sounds like a
+    crippling gap and is not: market capitalisation is derived from that same
+    field, so a company missing it has no market cap and already fails the
+    universe size screen. Within the investable set, coverage is complete by
+    construction.
+    """
+    events = _insider_events(inputs)
+    bought = _rolling_sum(events, "shares", BUY, inputs, months=6)
+    sold = _rolling_sum(events, "shares", SELL, inputs, months=6)
+    shares_out = inputs.fundamental("shares_diluted")
+    return safe_divide(bought - sold, shares_out).where(_observed(inputs))
+
+
+@factor(
+    "insider_buy_ratio_6m",
+    category="insider",
+    description="Share of open-market insider dollar volume that was buying, over six months.",
+)
+def insider_buy_ratio_6m(inputs: FactorInputs) -> pd.DataFrame:
+    """Buying as a fraction of all open-market insider trading, by value.
+
+    Missing rather than zero where there was no trading at all. A company whose
+    insiders did nothing has not expressed a bearish view, and scoring it at the
+    bottom of the cross-section would say that it had -- selling pressure and
+    silence are different things.
+    """
+    events = _insider_events(inputs)
+    bought = _rolling_sum(events, "dollars", BUY, inputs, months=6)
+    sold = _rolling_sum(events, "dollars", SELL, inputs, months=6)
+    return safe_divide(bought, bought + sold)
+
+
+@factor(
+    "insider_buyer_breadth_3m",
+    category="insider",
+    description="Distinct officers and directors making an open-market purchase over three months.",
+)
+def insider_buyer_breadth_3m(inputs: FactorInputs) -> pd.DataFrame:
+    """How many insiders bought, not how much.
+
+    Separates a cluster of managers acting on a shared view from one large
+    trade, which may be a house purchase or a divorce. Counted on distinct
+    owners rather than filings, so one person filing three times counts once.
+
+    Joint filings are attributed to a single owner upstream, so this undercounts
+    them; `insider.n_owners` records by how much.
+    """
+    events = _insider_events(inputs)
+    dates = pd.DatetimeIndex(inputs.dates)
+    grid = pd.DataFrame(0.0, index=dates, columns=inputs.close_adj.columns)
+
+    buys = events.loc[events["code"] == BUY, ["period", "ticker", "owner_cik"]].drop_duplicates()
+    if buys.empty:
+        return grid.where(_observed(inputs))
+
+    # A purchase in period j is still inside the trailing window at j, j+1 and
+    # j+2. Expanding to those targets and then deduplicating counts each person
+    # once per window, which a rolling sum of per-period counts would not.
+    windows = pd.concat(
+        [buys.assign(period=buys["period"] + offset) for offset in range(3)], ignore_index=True
+    )
+    windows = windows.loc[windows["period"] < len(dates)].drop_duplicates()
+
+    counted = windows.groupby(["period", "ticker"]).size().unstack(fill_value=0)
+    counted = counted.reindex(index=range(len(dates)), fill_value=0)
+    counted.index = dates
+    counted = counted.reindex(columns=inputs.close_adj.columns, fill_value=0)
+    return counted.astype(float).where(_observed(inputs))

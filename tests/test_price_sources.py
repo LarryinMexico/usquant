@@ -228,3 +228,51 @@ def test_chain_does_not_let_a_later_source_overwrite_an_earlier_one():
 def test_chain_requires_at_least_one_source():
     with pytest.raises(SourceError, match="at least one"):
         yahoo.ChainedPriceSource()
+
+
+# ─── Incremental sync must not stub out a new symbol ──────────────────────────
+
+
+class RecordingDownloader:
+    """Stands in for yfinance.download, recording the window each call asks for."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[str, ...], str]] = []
+
+    def download(self, tickers, start, **kwargs):
+        self.calls.append((tuple(tickers), start))
+        return pd.DataFrame()
+
+
+def test_a_new_symbol_is_fetched_from_the_beginning_not_from_the_increment(monkeypatch):
+    """The silent failure this prevents: on an incremental sync a symbol being
+    added would be asked for only the sessions since the last run. Two days of
+    history is a plausible-looking amount of data for a recent listing, so
+    nothing downstream complains -- the name simply fails every trailing factor
+    and the minimum-history screen for the next year.
+    """
+    import sys
+    import types
+
+    recorder = RecordingDownloader()
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=recorder.download))
+
+    source = yahoo.YahooSource(["OLD", "NEW"], start="2015-01-01", batch_size=10, backfill={"NEW"})
+    source.fetch(schema.PRICES, since=pd.Timestamp("2026-08-20"))
+
+    windows = dict((symbols, start) for symbols, start in recorder.calls)
+    assert windows[("OLD",)] == "2026-08-20"
+    assert windows[("NEW",)] == "2015-01-01"
+
+
+def test_without_a_backfill_set_every_symbol_takes_the_increment(monkeypatch):
+    import sys
+    import types
+
+    recorder = RecordingDownloader()
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=recorder.download))
+
+    source = yahoo.YahooSource(["OLD", "ALSO_OLD"], start="2015-01-01", batch_size=10)
+    source.fetch(schema.PRICES, since=pd.Timestamp("2026-08-20"))
+
+    assert {start for _, start in recorder.calls} == {"2026-08-20"}

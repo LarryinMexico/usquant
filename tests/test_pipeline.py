@@ -340,3 +340,109 @@ def test_report_states_coverage_before_performance(tmp_path):
     text = pipeline.report(outcome, config)
 
     assert text.index("Survivorship coverage") < text.index("Out-of-sample performance")
+
+
+def test_panels_keep_fundamentals_that_no_ticker_resolves(tmp_path):
+    """The factor pipeline needs tickers; the coverage measurement needs the
+    companies that have none. Both frames must survive loading, or measuring
+    the survivorship gap starts from a frame with the gap already removed."""
+    store = build_store(tmp_path)
+
+    listings = store.read(schema.LISTINGS)
+    # One company the SEC mapping cannot resolve -- a delisted name.
+    listings.loc[listings.index[0], "ticker"] = ""
+    store.write(schema.LISTINGS, listings)
+
+    panels = pipeline.load(store, "2015-01-01", "2024-12-31")
+    orphan_cik = listings.iloc[0]["cik"]
+
+    assert orphan_cik not in set(panels.fundamentals["cik"]), "factors need a ticker"
+    assert orphan_cik in set(panels.all_fundamentals["cik"]), "coverage needs the missing"
+
+
+def test_coverage_goes_through_one_function(tmp_path):
+    """`coverage_for` is the only sanctioned path from a panel to a coverage
+    measurement, for the same reason `portfolio.construct` is the only path
+    from signals to weights: there are two fundamentals frames on `Panels` and
+    only one gives the right answer. Building the call by hand at each site is
+    exactly how the survivor-scoped denominator got in."""
+    store = build_store(tmp_path)
+
+    listings = store.read(schema.LISTINGS)
+    listings.loc[listings.index[0], "ticker"] = ""  # a delisted, unpriceable name
+    store.write(schema.LISTINGS, listings)
+
+    config = fast_config()
+    panels = pipeline.load(store, "2015-01-01", "2024-12-31")
+    honest = pipeline.coverage_for(panels, config)
+
+    # Before any filing is knowable nothing can be sized, so the earliest dates
+    # legitimately have an empty denominator rather than a coverage of zero.
+    measured = honest.loc[honest["listed"] > 0]
+    assert len(measured) > 100
+    assert measured["missing"].sum() > 0, "the unpriceable company must appear as a gap"
+    assert (measured["ratio"] < 1.0).any()
+
+
+def test_performance_is_measured_from_the_first_rebalance(tmp_path):
+    """The engine simulates the whole panel, so sessions before the first fold
+    are the book sitting in cash. Judging the strategy across them drags CAGR
+    and volatility toward zero and shrinks the drawdown -- by an amount that
+    depends only on how much history the caller asked to load, which would let
+    an earlier `--start` make the same strategy look calmer and worse at once.
+    """
+    store = build_store(tmp_path)
+    config = fast_config()
+    outcome = pipeline.run(store, config, start="2015-01-01", end="2024-12-31")
+
+    traded = outcome["traded"]
+    assert traded is not None and len(traded)
+
+    first_weight_date = min(
+        p["weights"].index.min() for p in outcome["results"].values() if not p["weights"].empty
+    )
+    assert traded[0] >= first_weight_date
+    assert traded[0] > outcome["panels"].close_adj.index[0], "dead time must be excluded"
+
+
+def test_the_benchmark_is_measured_over_the_same_window_as_the_strategy(tmp_path):
+    """A comparison drawn over a different window is not a comparison."""
+    store = build_store(tmp_path)
+    listings = store.read(schema.LISTINGS)
+
+    prices = store.read(schema.PRICES)
+    spy = prices.loc[prices["ticker"] == TICKERS[0]].assign(ticker="SPY")
+    store.write(schema.PRICES, pd.concat([prices, spy], ignore_index=True))
+
+    config = dataclasses.replace(
+        fast_config(),
+        strategy=dataclasses.replace(
+            fast_config().strategy,
+            reporting=dataclasses.replace(fast_config().strategy.reporting, benchmarks=("SPY",)),
+        ),
+    )
+    outcome = pipeline.run(store, config, start="2015-01-01", end="2024-12-31")
+
+    curve = outcome["benchmarks"]["SPY"]
+    traded = outcome["traded"]
+    assert curve.index.min() == traded[0]
+    assert curve.index.max() == traded[-1]
+    assert "SPY" not in set(listings["ticker"]), "the benchmark is not a universe member"
+
+
+def test_the_coverage_caveat_describes_the_period_it_qualifies(tmp_path):
+    """The panel reaches years further back than the results do -- most of it
+    exists only to train the first fold -- and coverage decays going back. A
+    caveat summarising the panel therefore reports a worse gap than the traded
+    period earned, which is the mirror image of the performance figures that
+    used to include the pre-trading cash."""
+    store = build_store(tmp_path)
+    config = fast_config()
+    outcome = pipeline.run(store, config, start="2015-01-01", end="2024-12-31")
+
+    full = outcome["coverage"]
+    traded = outcome["traded"]
+    windowed = full.loc[full["date"] >= traded[0]]
+
+    assert len(windowed) < len(full), "the panel must extend before the traded window"
+    assert "Survivorship coverage" in pipeline.report(outcome, config)

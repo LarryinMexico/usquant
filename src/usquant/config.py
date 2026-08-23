@@ -177,6 +177,35 @@ class LabelConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ReportingConfig:
+    """What every result is measured against.
+
+    Benchmarks live here rather than in the reporting code because the choice
+    of comparison decides whether a strategy looks good. Left to a call site,
+    it drifts -- and a backtest quietly rebenchmarked against a weaker index is
+    the same class of error as the three divergent strategies the previous
+    project shipped.
+
+    These are ordinary tickers. `usquant sync` mirrors them alongside the rest
+    so the comparison is drawn from the same price table, on the same
+    dividend-adjusted convention, as the strategy itself. The previous
+    project's benchmark and equity curve used different conventions and a large
+    part of its apparent underperformance was that mismatch.
+    """
+
+    benchmarks: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not self.benchmarks:
+            raise ConfigError("reporting.benchmarks must not be empty")
+        for ticker in self.benchmarks:
+            if not ticker or not ticker.strip():
+                raise ConfigError("reporting.benchmarks contains a blank ticker")
+        if len(set(self.benchmarks)) != len(self.benchmarks):
+            raise ConfigError(f"reporting.benchmarks has duplicates: {self.benchmarks}")
+
+
+@dataclass(frozen=True, slots=True)
 class StrategyConfig:
     rebalance: RebalanceConfig
     portfolio: PortfolioConfig
@@ -184,6 +213,7 @@ class StrategyConfig:
     costs: CostConfig
     model: ModelConfig
     labels: LabelConfig
+    reporting: ReportingConfig
 
     def __post_init__(self) -> None:
         # A concentrated book cannot satisfy a tight per-name cap: with N names
@@ -254,7 +284,7 @@ class Paths:
 
     @property
     def raw(self) -> Path:
-        """Parquet mirror of the Sharadar tables."""
+        """Parquet mirror of the canonical tables."""
         return self.data / "raw"
 
     @property
@@ -293,6 +323,9 @@ def load_strategy(path: Path | None = None) -> StrategyConfig:
         costs=CostConfig(**_require(raw, "costs", "strategy")),
         model=ModelConfig(**_require(raw, "model", "strategy")),
         labels=LabelConfig(**_require(raw, "labels", "strategy")),
+        reporting=ReportingConfig(
+            benchmarks=tuple(_require(raw, "reporting", "strategy")["benchmarks"])
+        ),
     )
 
 
