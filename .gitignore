@@ -28,3 +28,10 @@ build/
 
 # === System ===
 .DS_Store
+
+# === Tooling ===
+# `vercel link` writes the project and org IDs here. Machine-local state, not
+# part of the project: the Vercel git integration was disconnected in August
+# 2026 because the repository has nothing to deploy, and every push was
+# failing a check nobody could act on.
+.vercel
