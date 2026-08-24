@@ -10,6 +10,7 @@ conclusions it could not regenerate. These commands are the fix.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from datetime import date
 
@@ -209,6 +210,97 @@ def cmd_research(args: argparse.Namespace) -> int:
     return 0
 
 
+# ─── Noise floor ──────────────────────────────────────────────────────────────
+
+
+def cmd_noise(args: argparse.Namespace) -> int:
+    """Measure how much the backtest moves when nothing real changes."""
+    from usquant.model import splits
+    from usquant.research import noise as noise_mod
+
+    loaded = cfg.load()
+    print(f"loading panel {args.start} to {args.end} ...")
+    panels, members, X, y = _panel(loaded, args.start, args.end)
+    folds = splits.from_config(panels.dates, loaded.strategy)
+    print(f"{len(X.columns)} factors, {len(folds)} folds\n")
+
+    shared = {"panels": panels, "members": members, "initial_capital": args.capital}
+
+    def composite_stats(features, label):
+        """The no-fitting rung: same fold-selected factors, averaged."""
+        equity = noise_mod.backtest_scores(
+            noise_mod.equal_weight_scores(features, y, folds, loaded),
+            panels=panels,
+            members=members,
+            config=loaded,
+            initial_capital=args.capital,
+        )
+        return None if equity is None else noise_mod.RunStats.of(label, equity)
+
+    reference = noise_mod.replicate(
+        X, y, folds, loaded, label="ridge (unperturbed)", kind="ridge", **shared
+    )
+    if reference is None:
+        print("error: the reference run produced no predictions", file=sys.stderr)
+        return 1
+    baseline = composite_stats(X, "composite (unperturbed)")
+
+    print(f"reference   CAGR {reference.cagr:6.1%}  Sharpe {reference.sharpe:5.2f}")
+    if baseline is not None:
+        print(f"composite   CAGR {baseline.cagr:6.1%}  Sharpe {baseline.sharpe:5.2f}")
+    print()
+
+    # Both methods see the same perturbation, so the comparison can be paired
+    # and the shared component cancels.
+    # Each replicate is written as it completes. These runs take long enough to
+    # be interrupted, and a measurement that only exists once every replicate
+    # has finished is a measurement that never survives one.
+    destination = loaded.paths.artifacts / "research"
+    destination.mkdir(parents=True, exist_ok=True)
+    csv_path = destination / "noise_floor.csv"
+
+    runs: list = []
+    paired: list[float] = []
+    rows: list[dict] = []
+    for i in range(args.replicates):
+        seed = args.seed + i
+        perturbed = noise_mod.add_noise_factors(X, args.noise_factors, seed=seed)
+        model = noise_mod.replicate(
+            perturbed, y, folds, loaded, label=f"replicate {i}", kind="ridge", **shared
+        )
+        if model is None:
+            continue
+        runs.append(model)
+        other = composite_stats(perturbed, f"composite {i}")
+
+        row = {"seed": seed, **dataclasses.asdict(model)}
+        line = f"  seed {seed}  ridge {model.cagr:6.1%}"
+        if other is not None:
+            difference = model.cagr - other.cagr
+            paired.append(difference)
+            row |= {"composite_cagr": other.cagr, "difference": difference}
+            line += f"   composite {other.cagr:6.1%}   diff {difference:+.1%}"
+        rows.append(row)
+        pd.DataFrame(rows).to_csv(csv_path, index=False)
+        print(line)
+
+    floor = noise_mod.NoiseFloor(runs)
+    print()
+    print(floor.summarise())
+
+    if paired:
+        print()
+        print("Does fitting a model beat averaging the same factors?")
+        print(
+            noise_mod.PairedComparison(
+                label_a="ridge", label_b="equal-weight composite", differences=paired
+            ).summarise()
+        )
+
+    print(f"\nwritten to {csv_path}")
+    return 0
+
+
 # ─── Backtest ─────────────────────────────────────────────────────────────────
 
 
@@ -329,6 +421,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--capital", type=float, default=100_000.0, help="initial capital (default 100,000)"
     )
     p_backtest.set_defaults(func=cmd_backtest)
+
+    p_noise = sub.add_parser(
+        "noise",
+        help="measure the backtest's noise floor and the no-fitting baseline",
+        description=(
+            "Run the same strategy repeatedly, perturbed only by factors that carry no "
+            "information, and report the spread. Any future improvement smaller than that "
+            "spread is not evidence. Each perturbation also runs an equal-weight composite "
+            "of the same fold-selected factors, paired against the model, to show what "
+            "fitting earns over not fitting."
+        ),
+    )
+    _add_window(p_noise, default_start="2015-01-01")
+    p_noise.add_argument("--replicates", type=int, default=12, help="perturbed runs (default 12)")
+    p_noise.add_argument(
+        "--noise-factors",
+        type=int,
+        default=3,
+        help="noise columns added per replicate (default 3, matching the observed case)",
+    )
+    p_noise.add_argument(
+        "--seed",
+        type=int,
+        default=1000,
+        help="first noise seed (default 1000); shift it to add replicates to a prior run",
+    )
+    p_noise.add_argument("--capital", type=float, default=100_000.0)
+    p_noise.set_defaults(func=cmd_noise)
 
     return parser
 

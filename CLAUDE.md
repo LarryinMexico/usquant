@@ -184,6 +184,7 @@ uv run usquant config       # print the loaded configuration
 uv run usquant check        # run the quality gate over the stored tables
 uv run usquant sync         # mirror sources locally, then gate what arrived
 uv run usquant research     # factor ICs, Bonferroni correction, split-half test
+uv run usquant noise        # how much the backtest moves when nothing changes
 uv run usquant backtest --start 2015-01-01   # walk-forward vs the benchmarks
 ```
 
@@ -228,6 +229,11 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
   down first. `usquant research` reports the Bonferroni correction next to the
   t-statistics for this reason: with twenty factors, one clearing t > 2 is the
   null hypothesis, not a finding.
+- A backtest improvement is not believed until it clears the noise floor, and
+  is compared paired rather than run against run. `usquant noise` measures
+  both. Three factors that predict nothing move CAGR by a point; the spread
+  across twelve such perturbations is 5.6 points. Most "improvements" smaller
+  than that are the selection reshuffling.
 
 ## What exists
 
@@ -258,6 +264,12 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
 - `data.sync` -- which adapter serves which table, in dependency order. Prices
   need the symbol list the listing register produces, so a sync that ran them
   the other way round would fetch nothing and report success.
+- `research.noise` -- how much the backtest moves under perturbations that
+  carry no information. One standard deviation is 1.6 points of CAGR, so an
+  improvement under three points is not evidence. Also runs the no-fitting
+  baseline: the same fold-selected factors averaged rather than weighted by a
+  model. Comparisons are paired, because the difference of two noisy runs is
+  noisier than either.
 - `research.ic` -- the measurement harness: IC table, Bonferroni threshold,
   split-half persistence, and oracle/noise controls that raise rather than
   warn. It reads the whole sample deliberately, which is legitimate only

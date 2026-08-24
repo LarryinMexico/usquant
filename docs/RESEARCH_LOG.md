@@ -27,7 +27,10 @@ see section 6, which also records what had to be built before that was
 possible, and the three defects the attempt uncovered.
 
 Section 7 adds a second negative result: SEC Form 4 insider transactions, the
-direction section 5 named as most promising, measured and dead.
+direction section 5 named as most promising, measured and dead. Section 8
+measures how much this backtest moves when nothing changes -- 5.6 points of
+CAGR -- which is the bar every claim above has to clear, and shows that fitting
+a model earns nothing over averaging the same factors.
 
 ---
 
@@ -235,12 +238,20 @@ touches only `construct.py`), and current. Every step is one variable.
 
 Attributing the move from 10.9% to 19.5%:
 
-| Cause | CAGR effect |
-|---|---|
-| Original price mirror was incomplete | -1.4 |
-| **Annualising over the panel instead of the traded window** | **+8.7** |
-| Dust-position fix | +0.3 |
-| Three dead factors joining the selection pool | +1.0 |
+| Cause | CAGR effect | Outside the noise floor? |
+|---|---|---|
+| Original price mirror was incomplete | -1.4 | no |
+| **Annualising over the panel instead of the traded window** | **+8.7** | **yes** |
+| Dust-position fix | +0.3 | no |
+| Three dead factors joining the selection pool | +1.0 | no |
+
+The last column was added after section 8 measured how much this backtest
+moves when nothing changes: one standard deviation is 1.6 points of CAGR.
+**Only the measurement window survives that bar.** The other three rows are
+real mechanisms -- each was isolated by changing exactly one thing -- but their
+sizes are inside the range the backtest produces from candidates that predict
+nothing, so the individual figures should not be quoted. They are recorded to
+show the decomposition was attempted and what it could and could not resolve.
 
 The log's code reproduces the published volatility **exactly** on the panel
 basis, 18.9% against 18.9%, and reproduces the current figures on the traded
@@ -248,18 +259,20 @@ basis. Nothing about the strategy changed; the window did.
 
 Two of the small terms are worth their own sentence.
 
-**The dust fix was worth 0.3 of a point**, not the "slight improvement" this
-log guessed at but also not nothing -- and it moved the ridge book from a
-maximum of 68 holdings to exactly 40. The remnants really were immaterial by
-weight, which is why removing 28 of them barely moves the number. The guess
-was right for the wrong reason.
+**The dust fix moved the ridge book from a maximum of 68 holdings to exactly
+40 and barely moved the return** -- 0.3 of a point, which section 8 shows is
+inside the noise. The remnants were immaterial by weight, so removing 28 of
+them changes little. This log's guess that re-running "would improve the
+strategy's number slightly" was right, though for a reason it did not state.
 
 **Three factors with no predictive power moved the backtest by a full point.**
 Fold-internal selection takes the best 12, so widening the pool from 17
 candidates to 20 changes which features some folds train on, even though all
-three additions are indistinguishable from noise on their own. That is a
-useful measure of how much of this backtest is noise: a whole point of CAGR
-turns on candidates that predict nothing.
+three additions are indistinguishable from noise on their own.
+
+This observation is what prompted section 8, and section 8 is the more useful
+version of it: measured properly over twelve draws, the spread is wider than
+this single instance suggested.
 
 **On the data term.** The original price mirror held 2,386 of 5,034 resolvable
 tickers -- 47%, against the 99.1% yfinance serves today and the 98.5% this log
@@ -573,7 +586,99 @@ grants, or bucketing on the transaction date, each turns a specific test red.
 
 ---
 
-## 8. Honest assessment
+## 8. How much does this backtest move when nothing changes?
+
+Every claim in this document is a difference between two backtest numbers.
+None of them meant anything until somebody measured how much the number moves
+on its own, and nobody had.
+
+The prompt was concrete: adding three insider factors, each with an IC
+indistinguishable from zero, shifted CAGR by a full point. Nothing improved --
+selection simply picked a different twelve from a larger pool.
+
+### Method
+
+Twelve runs of the identical strategy, each perturbed only by three columns of
+pure noise joining the factor pool. Same data, same folds, same rules. Anything
+that differs between them is the backtest talking to itself.
+`usquant noise` reproduces it.
+
+### The floor
+
+| | mean | sd | range | minimum detectable |
+|---|---|---|---|---|
+| CAGR | 15.08% | 1.61 | 12.15 to 17.78 | **3.21 points** |
+| Sharpe | 0.65 | 0.05 | 0.56 to 0.74 | 0.10 |
+| Volatility | 27.11% | 0.39 | 26.74 to 28.22 | 0.79 points |
+
+**CAGR swings 5.6 points across runs of a strategy that did not change.**
+Volatility barely moves. That asymmetry is itself a finding: the *risk* profile
+is a stable property of this book, the *return* is not, so a claim about return
+needs this bar and a claim about risk is on firmer ground.
+
+### What it settles
+
+| Claim | Gap | Bar | Verdict |
+|---|---|---|---|
+| Strategy beats SPY on CAGR (19.5 vs 17.9) | +1.6 | 4.54 | **noise** |
+| Strategy loses to SPY on Sharpe (0.81 vs 1.06) | -0.25 | 0.14 | **holds** |
+
+The bar for comparing two runs is wider than the floor itself by a factor of
+root two, because the difference of two noisy quantities is noisier than
+either.
+
+So the project's central conclusion survives -- there is no risk-adjusted edge,
+and that is now a measured statement rather than an impression -- while the
+consolation that the strategy at least out-returned the index turns out to be
+luck. Section 3's decomposition thins out the same way: of its four terms only
+the measurement window clears the bar.
+
+### Fitting a model earns nothing
+
+The rung below ridge is not fitting at all: take the same factors, chosen the
+same fold-internal way, and average their z-scores. Each perturbation was run
+through both, so the comparison is paired and the shared noise cancels.
+
+| | |
+|---|---|
+| mean difference (ridge minus composite) | +0.64% |
+| standard error | 0.46% |
+| t | **1.39** |
+
+**Half the perturbations favour the composite.** Compared as single runs the
+gap is +3.7 points and looks convincing; paired, it is nothing. That gap
+between the two ways of asking is the reason this section exists.
+
+Combined with what was already known, the ladder reads:
+
+    LightGBM  <  ridge  ≈  no model at all
+
+`model/train.py` refuses to believe a boosted model that cannot beat ridge.
+The same reasoning applied one rung lower says the ridge is not earning its
+keep either. **This strategy is a factor tilt with extra steps**, and the
+honest description of the machine learning in it is that it costs compute and
+returns nothing.
+
+### What this changes about future work
+
+Not "collect more factors and try more models". That path has now failed from
+both directions -- more complexity loses, and removing the model entirely costs
+nothing.
+
+Anything proposed from here has to clear two gates that now exist:
+
+1. **The IC gate**, `usquant research`, with its Bonferroni threshold fixed
+   before the run. Nothing reaches a backtest without passing it.
+2. **The noise gate**, `usquant noise`, paired. An improvement under three
+   points of CAGR is inside the range this backtest produces from candidates
+   that predict nothing, and a single-run comparison will overstate it.
+
+Both gates are cheap. Neither existed when the seventeen-factor library was
+built, which is part of why that work took as long as it did to reach a verdict.
+
+---
+
+## 9. Honest assessment
 
 The system works. It was built to make certain classes of error impossible and
 it has repeatedly caught errors, including several of mine. Every correctness
@@ -599,6 +704,10 @@ this month.
 
 Anyone continuing should treat both as closed. The honest reading of two
 independent negative results on free data in the most analysed equity market
-in existence is that the constraint, not the execution, is what binds. The
-remaining levers are a different universe, a different horizon, or paid data
--- each of which changes the project rather than extending it.
+in existence is that the constraint, not the execution, is what binds. Section
+8 removes one more candidate lever: the model. Complexity above ridge loses,
+and removing the model entirely costs nothing, so nothing is hiding in the
+estimator.
+
+The remaining levers are a different universe, a different horizon, or paid
+data -- each of which changes the project rather than extending it.

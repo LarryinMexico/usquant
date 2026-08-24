@@ -324,17 +324,9 @@ def run(
         if outcome.predictions.empty:
             continue
 
-        scores = outcome.predictions.unstack(level=-1)
-        weights = {}
-        held = None
-        for date in scores.index:
-            row = scores.loc[date].dropna()
-            allowed = row.index.intersection(members.get(date, pd.Index([])))
-            built = _construct(row.loc[allowed], config, panels.sectors, held)
-            weights[date] = built
-            held = built if len(built) else None
-
-        weight_frame = pd.DataFrame(weights).T.fillna(0.0)
+        weight_frame = weights_from_scores(
+            outcome.predictions.unstack(level=-1), members, config, panels.sectors
+        )
         backtest = engine.run(
             weight_frame,
             panels.close_adj,
@@ -363,6 +355,42 @@ def run(
         "benchmarks": benchmarks,
         "traded": traded,
     }
+
+
+def weights_from_scores(
+    scores: pd.DataFrame,
+    members: dict,
+    config: Config,
+    sectors: pd.Series,
+) -> pd.DataFrame:
+    """Scores to a weight frame, rebalance by rebalance.
+
+    The only path from a per-date ranking to positions, whatever produced the
+    ranking -- a fitted model, an equal-weight composite of factors, a noise
+    replicate. Each of those is a different way of scoring names and none of
+    them is allowed its own idea of what a portfolio is.
+
+    This exists because comparing a model against a baseline is only
+    meaningful if both are turned into positions the same way. The previous
+    project's three implementations of "the strategy" differed in holdings
+    count, fees and stop rules, so its comparisons measured the differences
+    between the implementations rather than between the strategies.
+
+    Carries `held` forward across dates so the turnover limit and the inertia
+    rule see the book they actually inherited.
+    """
+    weights: dict = {}
+    held = None
+    for date in scores.index:
+        row = scores.loc[date].dropna()
+        allowed = row.index.intersection(members.get(date, pd.Index([])))
+        built = _construct(row.loc[allowed], config, sectors, held)
+        weights[date] = built
+        held = built if len(built) else None
+
+    if not weights:
+        return pd.DataFrame()
+    return pd.DataFrame(weights).T.fillna(0.0)
 
 
 def _construct(scores: pd.Series, config: Config, sectors: pd.Series, held) -> pd.Series:
