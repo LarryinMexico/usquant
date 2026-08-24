@@ -190,8 +190,15 @@ uv run usquant backtest --start 2015-01-01   # walk-forward vs the benchmarks
 `--start` on `research` and `backtest` is the panel start, not the first test
 date. `model.train_months` is 60, so the first fold predicts five years in; a
 backtest started in 2020 produces four folds in 2025 rather than the twenty-five
-from 2020 that the research log reports. Performance is measured from the first
-rebalance, so the dead time before it does not quietly flatter the volatility.
+from 2020 that the research log reports.
+
+Performance is measured from the first rebalance, never from the panel start,
+and the benchmark uses the same window. This is not a presentational nicety:
+measuring the panel is what produced the most-quoted figure in the research
+log, a CAGR of 10.9% for a strategy that actually returned 19.5%, because 46%
+of the equity curve was the book sitting in cash before the first fold. The
+benchmark was measured over the traded window regardless, so the comparison
+was between two different denominators. See RESEARCH_LOG section 3.
 
 Python is pinned to 3.12 via `.python-version`. The system interpreter is
 3.14, which does not yet have reliable wheels across the scientific stack; do

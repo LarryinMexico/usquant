@@ -192,22 +192,83 @@ drawdown -24.5% -- all four figures identical to the table above this one. The
 price data and the metrics are the same ones that produced the original
 result.
 
-**The original comparison gave the benchmark a month the strategy never
-had.** The panel starts 2020-04-01 but the first rebalance is 2020-04-30, so
-the book is in cash through April 2020 -- a month SPY gained 12.7%. Measured
-from the first rebalance, which is now what `pipeline.report` does for both
-sides, SPY is 17.9% rather than 20.8%. The error ran against the strategy,
-which is why it survived review: nobody audits a number that makes their own
-result look worse.
+**The strategy was annualised over five years it spent in cash.** This is the
+whole discrepancy, and it was found by running the original code against the
+current data rather than by reasoning about it.
 
-**The strategy side did not reproduce, and this is not fully explained.** CAGR
-moved from 10.9% to 19.5% and volatility from 18.9% to 26.3%. The caveat on the
-original run is the leading candidate -- it predated the dust-position fix, so
-the book was spread across immaterial remnants rather than concentrated in 40
-names, and a more diversified book has lower volatility and lower return. That
-is the right direction and plausibly the right magnitude, but it was not
-isolated, and the original code no longer exists to test it against. Recorded
-as unexplained rather than attributed.
+The panel starts 2015-01-01 because the model trains on sixty months before it
+predicts anything, so the first fold trades in 2020-04. The engine simulates
+the whole panel, which means **1,340 of 2,911 sessions -- 46% of the equity
+curve -- are the book sitting in cash before it ever traded.** The original
+report called `metrics.performance` on that entire curve, under a heading that
+named the 2020-04 to 2026-07 fold window. The label described the trading
+period; the numbers described the panel.
+
+The same money, annualised two ways:
+
+| Total return | Over | CAGR |
+|---|---|---|
+| 3.043x | 11.6 years (panel) | **10.1%** |
+| 3.043x | 6.3 years (traded) | **19.5%** |
+
+Volatility is deflated by the same mechanism and more starkly, since 1,340
+sessions of flat cash contribute exactly zero variance: 26.3% becomes 19.0%.
+
+**The benchmark was not measured the same way.** SPY's 20.8% in the table
+above came from 2020-04 onward -- the real trading window. So the original
+comparison put a strategy annualised over 11.6 years against an index
+annualised over 6.3, and the gap it reported was mostly the difference between
+those two denominators. That is where "returns roughly half of SPY" came from.
+
+**The proof, and the full decomposition.** Three versions of the code were run
+against today's data: `5a54315` (exactly what produced this log), `dbf2ebe`
+(that plus the dust-position fix, and nothing else -- the commit between them
+touches only `construct.py`), and current. Every step is one variable.
+
+| ridge | CAGR | Vol | Sharpe |
+|---|---|---|---|
+| **As published in this log** | **10.9%** | **18.9%** | **0.64** |
+| Log's code, current data, panel basis | 9.5% | 18.9% | 0.57 |
+| Log's code, current data, **traded window** | 18.2% | 25.7% | 0.78 |
+| + dust-position fix | 18.5% | 25.8% | 0.79 |
+| + three insider factors in the selection pool | 19.5% | 26.3% | 0.81 |
+
+Attributing the move from 10.9% to 19.5%:
+
+| Cause | CAGR effect |
+|---|---|
+| Original price mirror was incomplete | -1.4 |
+| **Annualising over the panel instead of the traded window** | **+8.7** |
+| Dust-position fix | +0.3 |
+| Three dead factors joining the selection pool | +1.0 |
+
+The log's code reproduces the published volatility **exactly** on the panel
+basis, 18.9% against 18.9%, and reproduces the current figures on the traded
+basis. Nothing about the strategy changed; the window did.
+
+Two of the small terms are worth their own sentence.
+
+**The dust fix was worth 0.3 of a point**, not the "slight improvement" this
+log guessed at but also not nothing -- and it moved the ridge book from a
+maximum of 68 holdings to exactly 40. The remnants really were immaterial by
+weight, which is why removing 28 of them barely moves the number. The guess
+was right for the wrong reason.
+
+**Three factors with no predictive power moved the backtest by a full point.**
+Fold-internal selection takes the best 12, so widening the pool from 17
+candidates to 20 changes which features some folds train on, even though all
+three additions are indistinguishable from noise on their own. That is a
+useful measure of how much of this backtest is noise: a whole point of CAGR
+turns on candidates that predict nothing.
+
+**On the data term.** The original price mirror held 2,386 of 5,034 resolvable
+tickers -- 47%, against the 99.1% yfinance serves today and the 98.5% this log
+itself reports for a sampled check. An incomplete load, not a limit of the
+source, so the original backtest chose from roughly half the names it should
+have.
+
+`pipeline.report` now measures both sides from the first rebalance, and
+`_traded_index` exists so this cannot recur silently.
 
 ### The conclusion changes in letter, not in substance
 
@@ -247,13 +308,17 @@ more than the individual defects.
 | Non-positive `close_adj` against a positive raw close | Infinite single-day returns; one is enough to dominate any cross-sectional statistic it reaches | Quality gate after a full price sync |
 | Incremental sync would stub out newly listed names | A symbol added today receives only the increment -- a few days of history, plausible enough that nothing complains | Adding three benchmark tickers |
 | Coverage denominator scoped to survivors, again | Reported 99.2% while a fifth of the large-cap universe had no ticker at all | Reproducing section 1 |
+| Strategy annualised over 5 years it spent in cash | CAGR 19.5% reported as 10.9%, volatility 26.3% as 19.0%, against a benchmark measured over the traded window only | Running the original code against current data |
 
 The second one is the most instructive: silent, and it removed precisely the
 recent stretch a live deployment would trade against.
 
-The last one is the most humbling. It is the same defect as the third row,
-written down as a lesson, and reintroduced anyway through a different frame a
-year later. Section 6 records how.
+The last two are the most humbling. The coverage one is the same defect as the
+third row, written down as a lesson and reintroduced anyway through a different
+frame a year later; section 6 records how. The annualisation one produced the
+single most quoted number in this document and survived because it ran in the
+unflattering direction -- nobody re-derives a figure that makes their own work
+look worse.
 
 ---
 
@@ -304,13 +369,14 @@ Data is broader than the original run -- the price mirror went from 2,386
 tickers to 5,230, and fundamentals now reach 2026-06 rather than 2025-12.
 Figures therefore shift.
 
-The factor conclusions reproduce closely. **The backtest did not**: the
-strategy's CAGR moved from 10.9% to 19.5% and its volatility from 18.9% to
-26.3%, which is not fully explained. Section 3 records what is known about it
-and what is not. The finding that the strategy has no risk-adjusted edge
-survives -- its Sharpe is still below every benchmark -- but the specific
-figures in section 3 did not come back, and saying so is the point of running
-the exercise.
+The factor conclusions reproduce closely. The backtest figures did not, and
+running the log's own code against the current data explains why in full: the
+strategy was annualised over 11.6 years while trading for 6.3 of them, against
+a benchmark annualised over the 6.3. Section 3 decomposes the move from 10.9%
+to 19.5% into four terms, of which the measurement window is 8.7. The
+conclusion that the strategy has no risk-adjusted edge survives; the claim
+that it "returns roughly half of SPY" does not, and was an artefact of the
+comparison rather than a property of the strategy.
 
 | | Original | Reproduction |
 |---|---|---|
@@ -521,6 +587,15 @@ unadjusted prices, and a survivor-only universe.
 Arriving at a well-supported negative result is the system functioning as
 designed. It has now done it twice: the original factor library, and the
 insider-transaction direction that was supposed to be the promising one.
+
+It is worth recording what the system did *not* catch. The most-quoted figure
+in this document was wrong by nine points of CAGR for a year, because a
+strategy was annualised over a window that included five years of not trading
+while its benchmark was not. Every correctness rule here guards against
+lookahead and survivorship, and none of them looks at whether two numbers
+printed side by side were measured the same way. The error was found only when
+someone re-ran the code that produced it -- which was itself impossible until
+this month.
 
 Anyone continuing should treat both as closed. The honest reading of two
 independent negative results on free data in the most analysed equity market
