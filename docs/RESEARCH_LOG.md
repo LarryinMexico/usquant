@@ -30,7 +30,10 @@ Section 7 adds a second negative result: SEC Form 4 insider transactions, the
 direction section 5 named as most promising, measured and dead. Section 8
 measures how much this backtest moves when nothing changes -- 5.6 points of
 CAGR -- which is the bar every claim above has to clear, and shows that fitting
-a model earns nothing over averaging the same factors.
+a model earns nothing over averaging the same factors. Section 9 adds a third
+negative result: the factor library is equally empty at three, six and twelve
+month horizons, and shows that the opposite conclusion is what an uncorrected
+reading of the same data produces.
 
 ---
 
@@ -322,11 +325,25 @@ more than the individual defects.
 | Incremental sync would stub out newly listed names | A symbol added today receives only the increment -- a few days of history, plausible enough that nothing complains | Adding three benchmark tickers |
 | Coverage denominator scoped to survivors, again | Reported 99.2% while a fifth of the large-cap universe had no ticker at all | Reproducing section 1 |
 | Strategy annualised over 5 years it spent in cash | CAGR 19.5% reported as 10.9%, volatility 26.3% as 19.0%, against a benchmark measured over the traded window only | Running the original code against current data |
+| Horizon sweep labelled against unmasked prices | A factor scoring t = 0.5 through the pipeline scored 3.90 through the sweep, clearing a pre-registered bar it had no business clearing | The sweep and section 7 disagreeing about the same number |
 
 The second one is the most instructive: silent, and it removed precisely the
 recent stretch a live deployment would trade against.
 
-The last two are the most humbling. The coverage one is the same defect as the
+The last row is the one that justifies the whole reproducibility effort. It
+was caught because section 7 already recorded `insider_buyer_breadth_3m` at
+t = 0.5 and the sweep said 3.90 for the same factor at the same horizon on the
+same data. Two answers to one question is a contradiction a reader can see;
+without the earlier number on record there was nothing to contradict, and a
+false positive would have cleared a threshold committed to one hour earlier.
+
+Labels are excess returns against a cross-sectional baseline, so which names
+the baseline covers is part of the label. The sweep passed unmasked prices and
+took the sector median over every name in the price mirror rather than over the
+investable universe. `pipeline.label_prices` is now the single definition, and
+a test asserts the sweep reproduces the pipeline exactly at one month.
+
+The two before it are the most humbling. The coverage one is the same defect as the
 third row, written down as a lesson and reintroduced anyway through a different
 frame a year later; section 6 records how. The annualisation one produced the
 single most quoted number in this document and survived because it ran in the
@@ -355,6 +372,8 @@ re-derived from scratch:
   less traded than price and fundamental data, and that argument was wrong.
   The same argument applies to 13F with less force, since 13F is slower,
   quarterly, and at least as widely mined.
+- **Longer horizons.** No longer untried -- see section 9. One, three, six and
+  twelve months, all empty once overlapping labels are corrected for.
 - **Crypto.** Lower market efficiency, free data. Different project.
 
 ---
@@ -678,7 +697,7 @@ built, which is part of why that work took as long as it did to reach a verdict.
 
 ---
 
-## 9. Horizon sweep: pre-registration
+## 9. Horizon sweep: pre-registration, and the result
 
 **Written and committed before the sweep was run.** The threshold below is
 therefore not a description of what was found; it is a commitment made while
@@ -744,6 +763,61 @@ Both, not either.
 Changing `labels.horizon_months` in `config/strategy.yaml` is the last step,
 not the first, and only on evidence that clears both gates above.
 
+### The result
+
+`usquant horizons --start 2015-01-01 --end 2026-03-31 --horizons 1 3 6 12`
+
+| Horizon | Strongest factor | t | t uncorrected | Clears 3.42 | Sign kept | Expected |
+|---|---|---|---|---|---|---|
+| 1m | return_on_equity | 2.69 | 2.69 | 0 | 4/20 | 10 |
+| 3m | leverage | 2.32 | 4.01 | 0 | 4/20 | 10 |
+| 6m | leverage | 2.25 | 5.52 | 0 | 5/20 | 10 |
+| 12m | return_on_equity | 2.38 | 8.23 | 0 | 9/20 | 10 |
+
+**Nothing clears at any horizon, and sign persistence is at or below chance
+everywhere.** Both pre-registered conditions fail, and they fail at every
+horizon rather than narrowly at one. Per the rule fixed above: the horizon axis
+is closed, and no backtest was run.
+
+Horizon one reproduces section 2 exactly -- `return_on_equity` at t = 2.69
+against the 2.7 recorded there -- which is the check that the sweep is
+measuring the same thing the rest of the project measures.
+
+### The correction was the whole experiment
+
+Read the uncorrected column on its own: 2.69, 4.01, 5.52, **8.23**, rising
+monotonically with the horizon. That is a textbook result. Factor premia are
+slow, the story goes, so of course they resolve better over a year than over a
+month; a t of 8.2 on a twelve-month horizon would have been the strongest
+number this project ever produced and would have justified rebuilding the
+strategy around it.
+
+It is an artefact, entire. Twelve-month returns sampled monthly share eleven
+months with their neighbours, so the ICs are eleven-twelfths the same
+measurement repeated, and the standard error shrinks accordingly. Correcting
+for it flattens the column to 2.69, 2.32, 2.25, 2.38 -- no trend at all.
+
+The corrected and uncorrected numbers are printed side by side for this
+reason. **The gap between them is the finding**, and it is worth more than the
+sweep's stated result: it is a demonstration that this class of experiment
+manufactures significance unless the overlap is handled, and that the
+manufactured version is far more persuasive than anything real in this
+library.
+
+### What this closes
+
+Three directions have now been tested and found empty: the original factor
+library, Form 4 insider transactions, and the horizon axis. They fail
+independently and they fail the same way -- nothing survives a multiple-testing
+correction, and sign persistence never beats a coin.
+
+Section 8 already removed the model as a candidate lever. With the horizon
+gone too, what remains inside the current constraints is the universe and the
+data, and neither can be changed without changing the project: US large caps
+on free data is the specification, and it is the specification that is
+binding.
+
+
 ---
 
 ## 10. Honest assessment
@@ -770,12 +844,13 @@ printed side by side were measured the same way. The error was found only when
 someone re-ran the code that produced it -- which was itself impossible until
 this month.
 
-Anyone continuing should treat both as closed. The honest reading of two
+Anyone continuing should treat all three as closed. The honest reading of three
 independent negative results on free data in the most analysed equity market
 in existence is that the constraint, not the execution, is what binds. Section
-8 removes one more candidate lever: the model. Complexity above ridge loses,
-and removing the model entirely costs nothing, so nothing is hiding in the
-estimator.
+8 removes the model as a lever -- complexity above ridge loses, and removing
+the model entirely costs nothing, so nothing is hiding in the estimator.
+Section 9 removes the horizon.
 
-The remaining levers are a different universe, a different horizon, or paid
-data -- each of which changes the project rather than extending it.
+What remains is the universe and the data, and neither can move without
+changing what this project is: US large caps on free sources is the
+specification, and the specification is what binds.

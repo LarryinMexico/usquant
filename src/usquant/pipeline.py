@@ -196,6 +196,35 @@ def investable(panels: Panels, config: Config) -> dict[pd.Timestamp, pd.Index]:
     }
 
 
+def universe_mask(panels: Panels, members: dict) -> pd.DataFrame:
+    """True where a name was investable on a rebalance date."""
+    mask = pd.DataFrame(False, index=panels.dates, columns=panels.close.columns)
+    for date, names in members.items():
+        if len(names):
+            mask.loc[date, mask.columns.intersection(names)] = True
+    return mask
+
+
+def label_prices(panels: Panels, members: dict) -> pd.DataFrame:
+    """Adjusted closes restricted to the investable universe, for labelling.
+
+    Labels are excess returns against a cross-sectional baseline, so the set of
+    names the baseline is computed over is part of the label's definition. Take
+    the sector median over every name the price mirror carries and it is a
+    different number from the median over the names the strategy could have
+    bought -- which makes the label a different label, and any factor measured
+    against it not comparable with anything else in this project.
+
+    One function because a diagnostic that builds this differently from the
+    pipeline will disagree with it and the disagreement will look like a
+    finding. That happened: the first horizon sweep passed unmasked prices,
+    and a factor that scores t = 0.5 through the pipeline scored 3.90 through
+    the sweep -- clearing a pre-registered bar it had no business clearing.
+    """
+    mask = universe_mask(panels, members)
+    return panels.close_adj.where(mask.reindex(panels.close_adj.index).ffill().fillna(False))
+
+
 def features_and_labels(panels: Panels, config: Config, members: dict) -> tuple:
     """Standardised factor panel and forward excess returns, aligned."""
     inputs = FactorInputs(
@@ -212,16 +241,12 @@ def features_and_labels(panels: Panels, config: Config, members: dict) -> tuple:
     raw = REGISTRY.compute_all(inputs)
     # Mask each factor to the universe before standardising, so the
     # cross-sectional mean is taken over names we could actually have bought.
-    mask = pd.DataFrame(False, index=panels.dates, columns=panels.close.columns)
-    for date, names in members.items():
-        if len(names):
-            mask.loc[date, mask.columns.intersection(names)] = True
-
+    mask = universe_mask(panels, members)
     masked = {name: frame.where(mask) for name, frame in raw.items()}
     X = feature_pipeline.prepare_panel(masked, groups=panels.sectors)
 
     y = build_labels(
-        panels.close_adj.where(mask.reindex(panels.close_adj.index).ffill().fillna(False)),
+        label_prices(panels, members),
         panels.dates,
         config.strategy.labels,
         sectors=panels.sectors,

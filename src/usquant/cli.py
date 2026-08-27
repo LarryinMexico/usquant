@@ -306,16 +306,20 @@ def cmd_noise(args: argparse.Namespace) -> int:
 
 def cmd_horizons(args: argparse.Namespace) -> int:
     """Measure the factor library against several forward-return horizons."""
+    from usquant import pipeline
     from usquant.research import horizons as horizons_mod
 
     loaded = cfg.load()
     print(f"loading panel {args.start} to {args.end} ...")
-    panels, _, X, _ = _panel(loaded, args.start, args.end)
+    panels, members, X, _ = _panel(loaded, args.start, args.end)
 
     print(f"{len(X.columns)} factors x {len(args.horizons)} horizons\n")
     summary, tables = horizons_mod.sweep(
         X,
-        panels.close_adj,
+        # The same prices the pipeline labels against. Passing the unmasked
+        # panel changes what the sector baseline is computed over, and so
+        # changes the label itself.
+        pipeline.label_prices(panels, members),
         panels.dates,
         loaded.strategy.labels,
         args.horizons,

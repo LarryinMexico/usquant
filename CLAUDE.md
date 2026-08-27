@@ -18,10 +18,11 @@ none of the twenty factors behind it survives a multiple-testing correction or
 a split-sample test. No capital is at risk and none should be.
 
 **Read `docs/RESEARCH_LOG.md` before proposing an experiment.** It records what
-has been tested and what it showed, including the negative results. Two
-directions are closed and re-measuring either wastes a session: the original
-seventeen-factor library, and SEC Form 4 insider transactions -- built,
-measured over 3.4M transactions, and dead.
+has been tested and what it showed, including the negative results. Three
+directions are closed and re-measuring any of them wastes a session: the
+original seventeen-factor library; SEC Form 4 insider transactions, built and
+measured over 3.4M transactions; and the horizon axis, empty at three, six and
+twelve months. The model is closed too -- see the noise floor below.
 
 The infrastructure being sound and the strategy being worthless are separate
 conclusions. Keep them separate.
@@ -185,6 +186,7 @@ uv run usquant check        # run the quality gate over the stored tables
 uv run usquant sync         # mirror sources locally, then gate what arrived
 uv run usquant research     # factor ICs, Bonferroni correction, split-half test
 uv run usquant noise        # how much the backtest moves when nothing changes
+uv run usquant horizons     # the library graded at 1, 3, 6 and 12 month horizons
 uv run usquant backtest --start 2015-01-01   # walk-forward vs the benchmarks
 ```
 
@@ -229,6 +231,10 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
   down first. `usquant research` reports the Bonferroni correction next to the
   t-statistics for this reason: with twenty factors, one clearing t > 2 is the
   null hypothesis, not a finding.
+- Overlapping labels deflate t by the square root of the overlap. Any measure
+  built on multi-period returns has to do this; without it a longer horizon is
+  more significant for arithmetic reasons and the result is indistinguishable
+  from a discovery.
 - A backtest improvement is not believed until it clears the noise floor, and
   is compared paired rather than run against run. `usquant noise` measures
   both. Three factors that predict nothing move CAGR by a point; the spread
@@ -264,6 +270,10 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
 - `data.sync` -- which adapter serves which table, in dependency order. Prices
   need the symbol list the listing register produces, so a sync that ran them
   the other way round would fetch nothing and report success.
+- `research.horizons` -- the library graded against longer forward returns.
+  Deflates t by the square root of the label overlap: a twelve-month return
+  sampled monthly repeats eleven twelfths of itself, and uncorrected this
+  produced t = 8.2 where the honest figure is 2.4. Both are printed.
 - `research.noise` -- how much the backtest moves under perturbations that
   carry no information. One standard deviation is 1.6 points of CAGR, so an
   improvement under three points is not evidence. Also runs the no-fitting

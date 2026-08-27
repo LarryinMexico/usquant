@@ -446,3 +446,48 @@ def test_the_coverage_caveat_describes_the_period_it_qualifies(tmp_path):
 
     assert len(windowed) < len(full), "the panel must extend before the traded window"
     assert "Survivorship coverage" in pipeline.report(outcome, config)
+
+
+def test_the_horizon_sweep_reproduces_the_pipeline_at_one_month(tmp_path):
+    """The consistency check that catches a diagnostic drifting from the thing
+    it is diagnosing.
+
+    Labels are excess returns against a cross-sectional baseline, so which
+    names the baseline is taken over is part of the label's definition. A sweep
+    that builds labels from unmasked prices is grading factors against a
+    different target than the pipeline does -- and the disagreement shows up as
+    a factor suddenly looking significant. It did: a factor scoring t = 0.5
+    through the pipeline scored 3.90 through the first version of the sweep.
+
+    At a horizon of one month the sweep must return exactly what the pipeline
+    returns, or the other horizons are measuring something unknown.
+    """
+    from usquant.research import horizons
+
+    store = build_store(tmp_path)
+    config = fast_config()
+    panels = pipeline.load(store, "2015-01-01", "2024-12-31")
+    members = pipeline.investable(panels, config)
+
+    _, expected = pipeline.features_and_labels(panels, config, members)
+    actual = horizons.labels_at(
+        pipeline.label_prices(panels, members),
+        panels.dates,
+        config.strategy.labels,
+        config.strategy.labels.horizon_months,
+        sectors=panels.sectors,
+    )
+
+    pd.testing.assert_series_equal(expected, actual)
+
+
+def test_label_prices_excludes_names_outside_the_universe(tmp_path):
+    """The mask is what makes the baseline the universe's median rather than
+    the price mirror's."""
+    store = build_store(tmp_path)
+    config = fast_config()
+    panels = pipeline.load(store, "2015-01-01", "2024-12-31")
+    members = pipeline.investable(panels, config)
+
+    masked = pipeline.label_prices(panels, members)
+    assert masked.notna().sum().sum() < panels.close_adj.notna().sum().sum()
