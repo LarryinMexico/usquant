@@ -678,7 +678,75 @@ built, which is part of why that work took as long as it did to reach a verdict.
 
 ---
 
-## 9. Honest assessment
+## 9. Horizon sweep: pre-registration
+
+**Written and committed before the sweep was run.** The threshold below is
+therefore not a description of what was found; it is a commitment made while
+the answer was still unknown. Section 7 made the same commitment about Form 4
+and the discipline is the same one: a rule chosen after seeing results is not
+a rule.
+
+### The question
+
+Every measurement in this document grades factors against a one-month forward
+sector-relative return, because that is what the strategy trades. Whether the
+same factors say anything about three, six or twelve months has never been
+asked. It is the one specification axis untouched, and published factor premia
+are generally slower than monthly, so a library dead at one month is not
+automatically dead at twelve.
+
+### What will be run
+
+`usquant horizons --horizons 1 3 6 12`. Twenty factors at four horizons, on
+the same panel, same universe, same standardisation. Only the label changes.
+
+### The correction that decides whether this is a finding
+
+A twelve-month forward return sampled monthly shares eleven months with the
+next observation. Consecutive ICs are therefore not independent, the ordinary
+standard error is too small, and **every horizon beyond one month would look
+more significant than the month before it for purely mechanical reasons.**
+That artefact would be indistinguishable from the result this sweep hopes for,
+which makes it the single most dangerous thing about the experiment.
+
+Effective sample size is `n / horizon`, deflating t by the square root of the
+overlap. Blunter than Newey-West and deliberately conservative. The
+uncorrected value is reported beside it so the correction can be inspected.
+
+### The threshold, fixed now
+
+Twenty factors at four horizons is **eighty tests**, and the correction is for
+eighty, not twenty. Bonferroni at alpha 0.05 gives **|t| > 3.42** on the
+overlap-corrected statistic, computed by `ic.bonferroni_t(80)` rather than
+recalled -- the first draft of this paragraph said 3.66 from memory, which
+would have made the bar harder than the stated method and the stated method
+wrong.
+
+A horizon counts as a candidate only if:
+
+1. At least one factor clears |t| > 3.66 **after** the overlap correction, and
+2. Split-half sign persistence at that horizon exceeds chance -- more than half
+   the measurable factors keeping their sign, against the 50% a coin gives.
+
+Both, not either.
+
+### What happens on each outcome
+
+- **No horizon clears both.** The horizon axis is closed, recorded as a third
+  negative result, and no backtest is run at any horizon. The remaining levers
+  are then paid data or a different market, and this document should say so.
+- **A horizon clears both.** It still does not become the strategy. It earns
+  one backtest, compared paired against the current one-month configuration
+  through `usquant noise`, because section 8 showed that a single-run
+  comparison overstates a difference and that three points of CAGR is inside
+  the range this backtest produces from candidates that predict nothing.
+
+Changing `labels.horizon_months` in `config/strategy.yaml` is the last step,
+not the first, and only on evidence that clears both gates above.
+
+---
+
+## 10. Honest assessment
 
 The system works. It was built to make certain classes of error impossible and
 it has repeatedly caught errors, including several of mine. Every correctness

@@ -301,6 +301,49 @@ def cmd_noise(args: argparse.Namespace) -> int:
     return 0
 
 
+# ─── Horizons ─────────────────────────────────────────────────────────────────
+
+
+def cmd_horizons(args: argparse.Namespace) -> int:
+    """Measure the factor library against several forward-return horizons."""
+    from usquant.research import horizons as horizons_mod
+
+    loaded = cfg.load()
+    print(f"loading panel {args.start} to {args.end} ...")
+    panels, _, X, _ = _panel(loaded, args.start, args.end)
+
+    print(f"{len(X.columns)} factors x {len(args.horizons)} horizons\n")
+    summary, tables = horizons_mod.sweep(
+        X,
+        panels.close_adj,
+        panels.dates,
+        loaded.strategy.labels,
+        args.horizons,
+        sectors=panels.sectors,
+    )
+
+    # A broken panel makes every horizon look equally dead, which is the same
+    # answer a real negative gives.
+    bad = summary.loc[summary["oracle_ic"] < 0.99]
+    if not bad.empty:
+        print(
+            f"error: the oracle control failed at horizon(s) "
+            f"{list(bad['horizon_months'])}; nothing here is measurable",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(horizons_mod.format_summary(summary))
+
+    destination = loaded.paths.artifacts / "research"
+    destination.mkdir(parents=True, exist_ok=True)
+    summary.to_csv(destination / "horizons.csv", index=False)
+    for horizon, table in tables.items():
+        table.to_csv(destination / f"ic_horizon_{horizon}m.csv", index=False)
+    print(f"\nwritten to {destination}")
+    return 0
+
+
 # ─── Backtest ─────────────────────────────────────────────────────────────────
 
 
@@ -449,6 +492,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_noise.add_argument("--capital", type=float, default=100_000.0)
     p_noise.set_defaults(func=cmd_noise)
+
+    p_horizons = sub.add_parser(
+        "horizons",
+        help="measure the factor library at several forward-return horizons",
+        description=(
+            "Grade every factor against 1, 3, 6 and 12 month forward returns rather than "
+            "only the one month the strategy trades. Longer labels overlap, so the "
+            "t-statistics are deflated by the square root of the overlap; without that "
+            "correction a longer horizon looks more significant for mechanical reasons. "
+            "The Bonferroni threshold corrects for every factor at every horizon."
+        ),
+    )
+    _add_window(p_horizons, default_start="2015-01-01")
+    p_horizons.add_argument(
+        "--horizons",
+        nargs="+",
+        type=int,
+        default=[1, 3, 6, 12],
+        help="forward-return horizons in months (default 1 3 6 12)",
+    )
+    p_horizons.set_defaults(func=cmd_horizons)
 
     return parser
 

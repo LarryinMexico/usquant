@@ -66,42 +66,82 @@ class ControlError(AssertionError):
     """Raised when the measurement itself fails its own sanity checks."""
 
 
-def _table(scores) -> pd.DataFrame:
-    """Score objects to a frame, with the t-statistic worked out."""
+def _table(scores, overlap: int = 1) -> pd.DataFrame:
+    """Score objects to a frame, with the t-statistic worked out.
+
+    On `overlap`, which decides whether a longer horizon is a finding or an
+    artefact. A twelve-month forward return sampled monthly shares eleven
+    months with the next observation, so consecutive ICs are not independent
+    draws and the usual standard error is too small by roughly the square root
+    of the overlap. Left uncorrected, every horizon beyond one month looks more
+    significant than the month before it purely because the observations repeat
+    themselves -- a result that would be entirely mechanical and entirely
+    convincing.
+
+    The correction is the crude and conservative one: an effective sample size
+    of `n / overlap`, which deflates t by `sqrt(overlap)`. A Newey-West estimate
+    would be less blunt, but this errs toward disbelief, which is the safe
+    direction for a question this project has already answered wrongly once.
+
+    `t_stat` carries the corrected value, so anything judging significance uses
+    it by default. `t_raw` is kept beside it, because a correction that cannot
+    be inspected is indistinguishable from a fudge.
+    """
     rows = []
     for score in scores:
         n = score.n_dates
         # t on the mean of n per-date ICs. Treating each cross-section as one
         # observation is the standard construction and is conservative: it
         # makes no claim that names within a date are independent.
-        t = score.ic_mean / (score.ic_std / np.sqrt(n)) if n > 1 and score.ic_std else np.nan
+        raw = score.ic_mean / (score.ic_std / np.sqrt(n)) if n > 1 and score.ic_std else np.nan
         rows.append(
             {
                 "factor": score.name,
                 "ic_mean": score.ic_mean,
                 "ic_std": score.ic_std,
                 "icir": score.information_ratio,
-                "t_stat": t,
+                "t_stat": raw / np.sqrt(overlap),
+                "t_raw": raw,
+                "overlap": overlap,
                 "n_dates": n,
+                "n_effective": n / overlap,
             }
         )
-    frame = pd.DataFrame(rows, columns=["factor", "ic_mean", "ic_std", "icir", "t_stat", "n_dates"])
+    frame = pd.DataFrame(
+        rows,
+        columns=[
+            "factor",
+            "ic_mean",
+            "ic_std",
+            "icir",
+            "t_stat",
+            "t_raw",
+            "overlap",
+            "n_dates",
+            "n_effective",
+        ],
+    )
     return frame.sort_values("t_stat", key=lambda s: s.abs(), ascending=False, na_position="last")
 
 
-def ic_table(features: pd.DataFrame, labels: pd.Series, **kwargs) -> pd.DataFrame:
+def ic_table(
+    features: pd.DataFrame, labels: pd.Series, *, overlap: int = 1, **kwargs
+) -> pd.DataFrame:
     """Full-sample IC, ICIR and t for every factor, strongest first.
 
     Args:
         features: Long frame indexed by (date, ticker), one column per factor.
         labels: Forward returns on the same index.
+        overlap: How many sampling periods a single label spans. One for a
+            one-month forward return sampled monthly; three for a three-month
+            return sampled monthly. See `_table`.
         **kwargs: Passed to `model.selection.score_factors` -- `min_names`,
             `min_dates`.
 
     Returns:
         One row per factor, sorted by absolute t-statistic.
     """
-    return _table(score_factors(features, labels, **kwargs)).reset_index(drop=True)
+    return _table(score_factors(features, labels, **kwargs), overlap).reset_index(drop=True)
 
 
 def bonferroni_t(n_tests: int, alpha: float = 0.05) -> float:
