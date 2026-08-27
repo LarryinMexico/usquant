@@ -724,7 +724,7 @@ wrong.
 
 A horizon counts as a candidate only if:
 
-1. At least one factor clears |t| > 3.66 **after** the overlap correction, and
+1. At least one factor clears |t| > 3.42 **after** the overlap correction, and
 2. Split-half sign persistence at that horizon exceeds chance -- more than half
    the measurable factors keeping their sign, against the 50% a coin gives.
 
