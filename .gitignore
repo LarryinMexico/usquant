@@ -15,7 +15,9 @@ build/
 .env
 
 # === Data lake ===
-# The local Sharadar mirror. Large, reproducible from the API, never committed.
+# The local mirror: SEC EDGAR quarterly ZIPs and Yahoo daily prices, plus the
+# parquet tables built from them. Several gigabytes, regenerable with
+# `usquant sync`, never committed.
 # Anchored with a leading slash: an unanchored `data/` also matches
 # src/usquant/data/, which silently excluded the entire data layer from git.
 /data/
