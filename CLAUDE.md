@@ -188,12 +188,21 @@ uv run usquant research     # factor ICs, Bonferroni correction, split-half test
 uv run usquant noise        # how much the backtest moves when nothing changes
 uv run usquant horizons     # the library graded at 1, 3, 6 and 12 month horizons
 uv run usquant backtest --start 2015-01-01   # walk-forward vs the benchmarks
+uv run usquant attribution  # split a stored backtest into beta and alpha
 ```
 
 `--start` on `research` and `backtest` is the panel start, not the first test
 date. `model.train_months` is 60, so the first fold predicts five years in; a
 backtest started in 2020 produces four folds in 2025 rather than the twenty-five
 from 2020 that the research log reports.
+
+Beating a benchmark is not the same as adding something to it. A book carrying
+more market exposure than the index out-returns the index in a rising market on
+that alone, so a favourable side-by-side table means nothing until the return
+is regressed on the benchmark. `usquant attribution` does that, and
+`usquant backtest` now prints it. Every claim of an edge has to survive it:
+this strategy did not (beta 1.22, alpha -0.6%/yr, t = -0.09, RESEARCH_LOG
+section 10).
 
 Performance is measured from the first rebalance, never from the panel start,
 and the benchmark uses the same window. This is not a presentational nicety:
@@ -280,6 +289,14 @@ EDGAR and Stooq are open. Alpaca credentials are optional and unused for now.
   baseline: the same fold-selected factors averaged rather than weighted by a
   model. Comparisons are paired, because the difference of two noisy runs is
   noisier than either.
+- `research.attribution` -- the regression of strategy returns on a benchmark's
+  over the traded window. Answers the question the side-by-side performance
+  table structurally cannot: a book holding more market than the index will
+  out-return it in a rising market whether or not its selection is worth
+  anything. It found beta 1.22 and alpha -0.6%/yr at t = -0.09, which is what
+  closed the strategy question. Self-regression control raises rather than
+  warns. `pipeline.report` prints it on every backtest, so the question is
+  asked whether or not anyone thinks to ask it.
 - `research.ic` -- the measurement harness: IC table, Bonferroni threshold,
   split-half persistence, and oracle/noise controls that raise rather than
   warn. It reads the whole sample deliberately, which is legitimate only

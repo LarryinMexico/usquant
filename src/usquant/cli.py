@@ -13,6 +13,7 @@ import argparse
 import dataclasses
 import sys
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 
@@ -384,6 +385,120 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _latest_run(root: Path) -> Path | None:
+    """The most recent backtest artifact directory, or None."""
+    if not root.exists():
+        return None
+    runs = sorted(d for d in root.iterdir() if d.is_dir() and (d / "coverage.parquet").exists())
+    return runs[-1] if runs else None
+
+
+def _curve(path: Path) -> pd.Series:
+    return pd.read_parquet(path).squeeze("columns")
+
+
+def cmd_attribution(args: argparse.Namespace) -> int:
+    """Split a stored backtest's return into market exposure and the rest.
+
+    Reads what `usquant backtest` already wrote rather than re-running it, so
+    the attribution can be re-derived from any past run without spending
+    minutes on a walk-forward that produced the same curves.
+    """
+    from usquant.backtest import metrics
+    from usquant.research import attribution
+
+    loaded = cfg.load()
+    root = loaded.paths.artifacts / "backtest"
+    run = Path(args.run) if args.run else _latest_run(root)
+    if run is None:
+        print(f"no backtest artifacts under {root}; run `usquant backtest` first", file=sys.stderr)
+        return 2
+    if not run.exists():
+        print(f"no such run: {run}", file=sys.stderr)
+        return 2
+
+    benchmark_files = sorted(run.glob("equity_benchmark_*.parquet"))
+    if not benchmark_files:
+        print(f"{run} has no benchmark curves; nothing to attribute against", file=sys.stderr)
+        return 2
+    wanted = args.benchmark or loaded.strategy.reporting.benchmarks[0]
+    chosen = run / f"equity_benchmark_{wanted}.parquet"
+    if not chosen.exists():
+        available = ", ".join(f.stem.removeprefix("equity_benchmark_") for f in benchmark_files)
+        print(f"no {wanted} curve in {run}; available: {available}", file=sys.stderr)
+        return 2
+
+    market = _curve(chosen)
+
+    # The stored equity curve spans the whole panel, and everything before the
+    # first rebalance is the book sitting in cash. Regressing across it would
+    # pull beta and alpha toward zero by an amount that depends only on how
+    # much history the backtest was asked to load. The weights file records
+    # when trading actually began, so it is what defines the window.
+    curves: dict[str, pd.Series] = {}
+    starts: list[pd.Timestamp] = []
+    for equity_path in sorted(run.glob("equity_*.parquet")):
+        kind = equity_path.stem.removeprefix("equity_")
+        if kind.startswith("benchmark_"):
+            continue
+        weights_path = run / f"weights_{kind}.parquet"
+        if weights_path.exists():
+            weights = pd.read_parquet(weights_path)
+            if not weights.empty:
+                starts.append(pd.Timestamp(weights.index.min()))
+        curves[kind] = _curve(equity_path)
+
+    if not curves:
+        print(f"{run} has no strategy curves", file=sys.stderr)
+        return 2
+    if starts:
+        first_trade = min(starts)
+        curves = {k: v.loc[v.index >= first_trade] for k, v in curves.items()}
+        market = market.loc[market.index >= first_trade]
+
+    print(f"attributing {run.name} against {wanted}")
+    print()
+    try:
+        results = attribution.attribute(curves, market, benchmark_name=wanted)
+    except attribution.ControlError as exc:
+        print(f"control failed: {exc}", file=sys.stderr)
+        return 1
+
+    print(attribution.format_table(results))
+    print()
+    print(f"{wanted} held at each model's own beta, for comparison")
+    print(f"  {'curve':<16} {'CAGR':>8} {'vol':>8} {'Sharpe':>8} {'maxDD':>8}")
+    market_stats = metrics.performance(market, float(market.iloc[0]))
+    print(
+        f"  {wanted:<16} {market_stats.cagr:>7.1%} {market_stats.volatility:>8.1%} "
+        f"{market_stats.sharpe:>8.2f} {market_stats.max_drawdown:>8.1%}"
+    )
+    for result in results:
+        curve = curves[result.name]
+        stats = metrics.performance(curve, float(curve.iloc[0]))
+        print(
+            f"  {result.name:<16} {stats.cagr:>7.1%} {stats.volatility:>8.1%} "
+            f"{stats.sharpe:>8.2f} {stats.max_drawdown:>8.1%}"
+        )
+        if pd.isna(result.beta):
+            continue
+        levered_curve = attribution.levered(market, result.beta)
+        levered_stats = metrics.performance(levered_curve, float(levered_curve.iloc[0]))
+        label = f"{wanted} x{result.beta:.2f}"
+        print(
+            f"  {label:<16} {levered_stats.cagr:>7.1%} {levered_stats.volatility:>8.1%} "
+            f"{levered_stats.sharpe:>8.2f} {levered_stats.max_drawdown:>8.1%}"
+        )
+    print("  Borrowing costs are not charged on the levered rows, which favours them.")
+
+    out = loaded.paths.artifacts / "research"
+    out.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame([dataclasses.asdict(r) for r in results])
+    frame.to_csv(out / "attribution.csv", index=False)
+    print(f"\nwritten to {out / 'attribution.csv'}")
+    return 0
+
+
 # ─── Parser ───────────────────────────────────────────────────────────────────
 
 
@@ -517,6 +632,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="forward-return horizons in months (default 1 3 6 12)",
     )
     p_horizons.set_defaults(func=cmd_horizons)
+
+    p_attribution = sub.add_parser(
+        "attribution",
+        help="split a stored backtest's return into market exposure and alpha",
+        description=(
+            "Regress a backtest's daily returns on a benchmark's over the traded window. "
+            "The side-by-side table in `usquant backtest` can say which numbers are "
+            "bigger but not why: a book holding more market than the index out-returns "
+            "it in a rising market on that alone. This separates the two, and shows what "
+            "the same benchmark held at the strategy's own beta would have done."
+        ),
+    )
+    p_attribution.add_argument(
+        "--run",
+        default=None,
+        help="backtest artifact directory (default: the most recent)",
+    )
+    p_attribution.add_argument(
+        "--benchmark",
+        default=None,
+        help="which mirrored benchmark to attribute against (default: the first configured)",
+    )
+    p_attribution.set_defaults(func=cmd_attribution)
 
     return parser
 

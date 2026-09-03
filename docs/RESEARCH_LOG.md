@@ -12,12 +12,16 @@ that is written down is worth more than a positive one that is not reproducible.
 ## Summary
 
 A cross-sectional ML stock selection strategy was built end to end and tested
-on US large caps, 2020-04 to 2026-07. **It has no demonstrated edge.** On the
-2026-08 reproduction it earns slightly more than SPY (19.5% against 17.9%)
-while running 1.5 times the volatility and twice the drawdown, for a Sharpe of
-0.81 against 1.06 -- return bought with more risk than it pays for. None of its
-twenty factors survives a multiple-testing correction, and fewer keep their
-sign across a split sample than coin flips would produce.
+on US large caps, 2020-04 to 2026-07. **It has no edge, and as of section 10
+that is a measurement rather than a failure to find one.** Regressed on SPY
+over its traded window it shows beta 1.22 and alpha of -0.6% a year at
+t = -0.09: the return it earned is the market exposure it carried, and SPY held
+at that same 1.22 beats it on return, volatility, Sharpe and drawdown at once.
+
+The rest is consistent with that. It runs 1.5 times SPY's volatility and twice
+its drawdown for a Sharpe of 0.81 against 1.06. None of its twenty factors
+survives a multiple-testing correction, and fewer keep their sign across a
+split sample than coin flips would produce.
 
 The infrastructure is sound and verified. The strategy is not. Those are
 separate conclusions and should stay separate.
@@ -33,7 +37,12 @@ CAGR -- which is the bar every claim above has to clear, and shows that fitting
 a model earns nothing over averaging the same factors. Section 9 adds a third
 negative result: the factor library is equally empty at three, six and twelve
 month horizons, and shows that the opposite conclusion is what an uncorrected
-reading of the same data produces.
+reading of the same data produces. Section 10 closes the fourth and last free
+lever, portfolio construction, by showing there is no alpha for any
+construction to work with.
+
+Four levers have now been measured shut: **factors** (2, 7), **model** (8),
+**horizon** (9), **construction** (10).
 
 ---
 
@@ -363,8 +372,19 @@ re-derived from scratch:
 - **Long-short.** Would strip market beta and change the benchmark question
   entirely. Needs a margin account, borrow costs, and a shortable-list feed.
   Not attempted.
-- **Paid data.** EODHD at roughly $20-80/month would close most of the coverage
-  gap. Ruled out by the zero-cost constraint.
+- **Paid data.** Priced in September 2026: EODHD's EOD Historical Data All World
+  tier, which is the one carrying delisted tickers, is $19.99/month or $199/year;
+  their Fundamentals feed is $59.99/month and the all-in bundle $99.99. The
+  engineering would be small -- one adapter in `data/sources/`, since the
+  schema was built so a provider swap touches nothing else -- and 5,280 symbols
+  fits inside a 100,000-call daily limit many times over.
+
+  Ruled out by the zero-cost constraint, and **as of section 10 it would be the
+  wrong purchase anyway.** What paid data buys is the removal of survivorship
+  bias, and survivorship bias inflates the strategy *upward*. Removing it moves
+  an alpha of -0.6% at t = -0.09 further below zero. Paying to sharpen a
+  measurement whose answer is already zero, in the direction of making it more
+  negative, is not a trade worth $199.
 - **SEC Form 4 (insider transactions).** No longer untried -- see section 7.
   Built, measured, and negative. 13F institutional holdings and 8-K events
   remain untried and are now the nearest remaining EDGAR-based ideas, but
@@ -374,6 +394,11 @@ re-derived from scratch:
   quarterly, and at least as widely mined.
 - **Longer horizons.** No longer untried -- see section 9. One, three, six and
   twelve months, all empty once overlapping labels are corrected for.
+- **Portfolio construction** -- more names, fewer names, volatility targeting,
+  beta neutralisation. No longer untried -- see section 10, which shows there
+  is no alpha for any of it to work with, and that the best case for
+  diversifying the idiosyncratic risk away is convergence on an equal-weight
+  index anyone can buy.
 - **Crypto.** Lower market efficiency, free data. Different project.
 
 ---
@@ -820,7 +845,124 @@ binding.
 
 ---
 
-## 10. Honest assessment
+## 10. Market attribution: the return was beta, and the alpha is zero
+
+Every comparison in this document up to here puts the strategy and an index
+side by side and reads off which numbers are bigger. That answers "did it win".
+It cannot answer "why", and the difference turns out to be the whole story.
+
+`usquant attribution --run <backtest>` regresses daily strategy returns on the
+benchmark's over the traded window:
+
+    r_strategy = alpha + beta * r_SPY + e
+
+Run against the same stored backtest that produced section 3's reproduction,
+2020-05 to 2026-07, 1,570 sessions:
+
+| curve | beta | alpha/yr | t | R2 | systematic vol | idiosyncratic vol |
+|---|---|---|---|---|---|---|
+| ridge | **1.22** | **-0.6%** | **-0.09** | 0.62 | 20.7% | 16.2% |
+| lightgbm | 1.25 | -4.8% | -0.74 | 0.63 | 21.3% | 16.3% |
+
+**Alpha is zero.** Not small, not promising, not "positive but short of
+significance" -- t = -0.09, which is as close to nothing as this kind of
+estimate gets. The strategy held 1.22 times the market, and 1.22 times the
+market is what it earned.
+
+### The comparison that settles it
+
+If the strategy ran beta 1.22, the honest yardstick is not SPY. It is SPY held
+at 1.22, which anyone can buy and which costs one trade a year:
+
+| | CAGR | vol | Sharpe | max DD |
+|---|---|---|---|---|
+| SPY | 17.9% | 17.1% | 1.06 | -24.5% |
+| **SPY x1.22** | **21.8%** | **20.7%** | **1.06** | **-29.4%** |
+| Strategy (ridge) | 19.5% | 26.3% | 0.81 | -48.1% |
+| SPY x1.25 | 22.4% | 21.3% | 1.06 | -30.1% |
+| Strategy (LightGBM) | 15.1% | 26.9% | 0.66 | -37.3% |
+
+The levered index beats the strategy on **all four** measures: more return,
+less volatility, higher Sharpe, and a drawdown nineteen points shallower.
+
+No borrowing cost is charged on the levered rows, which flatters them. It does
+not rescue the strategy: financing 22% of a book for six years would have to
+cost more than four points of CAGR and nine points of drawdown to close this,
+and it would not.
+
+This retires the one number that had been in the strategy's favour. Section 3's
+reproduction showed it out-returning SPY by 1.6 points of CAGR, and section 8
+established that 1.6 was inside the noise floor, so the claim was "not proven".
+Attribution is sharper than "not proven": the excess return is accounted for,
+and what accounts for it is market exposure.
+
+### What this closes that sections 8 and 9 did not
+
+Section 11 concluded that "what remains is the universe and the data". That was
+incomplete. **Portfolio construction was also still open, and this closes it.**
+
+The strategy's volatility decomposes into 20.7% systematic and 16.2%
+idiosyncratic against SPY's 17.1% total. Two construction levers could act on
+that, and neither survives:
+
+- **Reduce risk-taking** -- fewer names, vol targeting, de-levering. Sharpe is
+  scale-invariant, so none of it moves Sharpe at all. De-levering the strategy
+  to SPY's volatility yields roughly 12.6% CAGR at 17% vol: same 0.81 Sharpe,
+  now with less return than the index too.
+- **Diversify away the 16.2% idiosyncratic vol** -- hold 100 names instead of
+  40. This *would* raise Sharpe, but only if the return survived, and the return
+  is beta. Its limit is an equal-weight index, and the equal-weight index is
+  already in the table: RSP, which over this window returns 15.6% at Sharpe
+  0.94. Purchasable, and it does not need any of this.
+
+So the terminal state of every available construction change is either "no
+change to Sharpe" or "converge to a product that already exists".
+
+### The control
+
+`attribution.controls` regresses the benchmark on itself before reporting
+anything and raises unless beta comes back 1.0, alpha 0.0 and R-squared 1.0.
+It catches an index misaligned by a session, returns computed off a curve on
+one side and a return series on the other, and a curve reindexed onto dates it
+does not have -- the class of error that produces a confident and wrong beta.
+
+A second, softer check was run by hand: RSP against SPY gives beta 0.90 and
+alpha +0.1% at t = 0.02. An equal-weight index should have close to zero alpha
+against a cap-weight one, and it does. That is the regression behaving.
+
+### What the numbers here do not say
+
+- **The standard errors are ordinary least squares, with no autocorrelation
+  correction.** Daily non-overlapping returns are the case where that is
+  defensible -- unlike section 9, where the overlap correction *was* the
+  result. Recorded so nobody assumes a correction was applied. At t = -0.09 no
+  correction would change the reading.
+- **Beta is constant over six years here.** It certainly was not in reality;
+  a rolling estimate would show it moving. The constant-beta fit is enough to
+  establish that the average exposure was 1.22 and that nothing is left over,
+  which is the question asked.
+- **Survivorship bias is still in these numbers**, and it inflates the
+  strategy, not SPY. The true alpha is therefore *below* -0.6%/yr, not above.
+
+### Why this was not measured two months ago
+
+Nothing prevented it. The equity curves and the benchmark curves were sitting
+in `artifacts/backtest/` the whole time, and the regression is four lines of
+numpy. It went unmeasured because the report answered the question it was asked
+-- "how does this compare" -- and nobody asked the next one.
+
+That is the same shape as the defect in section 6: the most-quoted figure in
+this document was wrong for a year because two numbers printed side by side had
+been measured over different windows, and no rule in the system looks at
+whether a comparison is like-for-like. The rules here guard against lookahead
+and survivorship. Both failures were about what the comparison *meant*.
+
+`pipeline.report` now prints the attribution and the levered benchmark on every
+backtest, so the question is asked whether or not anyone thinks to ask it.
+
+---
+
+## 11. Honest assessment
 
 The system works. It was built to make certain classes of error impossible and
 it has repeatedly caught errors, including several of mine. Every correctness
@@ -832,8 +974,9 @@ CAGR 10.94% from a backtest contaminated by full-sample factor sign selection,
 unadjusted prices, and a survivor-only universe.
 
 Arriving at a well-supported negative result is the system functioning as
-designed. It has now done it twice: the original factor library, and the
-insider-transaction direction that was supposed to be the promising one.
+designed. It has now done it four times: the original factor library, the
+insider-transaction direction that was supposed to be the promising one, the
+horizon sweep, and the attribution.
 
 It is worth recording what the system did *not* catch. The most-quoted figure
 in this document was wrong by nine points of CAGR for a year, because a
@@ -844,13 +987,29 @@ printed side by side were measured the same way. The error was found only when
 someone re-ran the code that produced it -- which was itself impossible until
 this month.
 
-Anyone continuing should treat all three as closed. The honest reading of three
-independent negative results on free data in the most analysed equity market
-in existence is that the constraint, not the execution, is what binds. Section
-8 removes the model as a lever -- complexity above ridge loses, and removing
-the model entirely costs nothing, so nothing is hiding in the estimator.
-Section 9 removes the horizon.
+Anyone continuing should treat all four as closed. Section 8 removes the model
+as a lever -- complexity above ridge loses, and removing the model entirely
+costs nothing, so nothing is hiding in the estimator. Section 9 removes the
+horizon. Section 10 removes portfolio construction, and does it by removing the
+premise the others were still leaving open: there is no alpha to construct
+around.
 
-What remains is the universe and the data, and neither can move without
-changing what this project is: US large caps on free sources is the
-specification, and the specification is what binds.
+An earlier version of this paragraph said that what remained was the universe
+and the data. That was wrong by omission -- construction was still open at the
+time and nobody had noticed -- and it is worth leaving the correction visible,
+because the omission was not caught by any rule in the system either. It was
+caught by asking a different question of data that had been sitting in
+`artifacts/` for a fortnight.
+
+What remains now really is the universe and the data, and neither can move
+without changing what this project is. US large caps on free sources is the
+specification. Section 10 makes the stronger statement available: it is not
+that the specification prevented an edge from being found, it is that within
+this specification the strategy's returns are fully accounted for by
+something you can buy in one trade.
+
+**The recommendation is to stop here.** Not because the work failed -- it
+produced four reproducible negative results and a system that catches its own
+errors, which is more than the previous project managed with a positive one --
+but because every remaining move either costs money, changes the market, or
+repeats an experiment whose answer is already recorded above.

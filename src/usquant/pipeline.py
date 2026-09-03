@@ -35,6 +35,7 @@ from usquant.features import pipeline as feature_pipeline
 from usquant.features.registry import REGISTRY, FactorInputs
 from usquant.labels import build as build_labels
 from usquant.model import splits, train
+from usquant.research import attribution
 
 # SIC divisions. Coarse by design: a finer split leaves groups too small for a
 # cross-sectional median to mean anything.
@@ -499,7 +500,59 @@ def report(outcome: dict, config: Config) -> str:
             "Run `usquant sync prices`."
         )
 
+    # Attribution goes below the side-by-side table because it qualifies it.
+    # The table can only say which numbers are bigger; a book holding more
+    # market than the index will out-return it in a rising market on that
+    # alone, and this is the only line in the report that separates the two.
+    if benchmarks:
+        primary = config.strategy.reporting.benchmarks[0]
+        market = benchmarks.get(primary)
+        if market is not None and len(market) > 2:
+            curves = {
+                kind: (
+                    payload["backtest"].equity
+                    if traded is None
+                    else payload["backtest"].equity.reindex(traded).dropna()
+                )
+                for kind, payload in outcome["results"].items()
+            }
+            try:
+                results = attribution.attribute(curves, market, benchmark_name=primary)
+            except attribution.ControlError as exc:
+                lines.append("")
+                lines.append(f"Market attribution failed its control: {exc}")
+            else:
+                lines.append("")
+                lines.append(attribution.format_table(results))
+                lines.extend(_levered_comparison(results, market, primary, first))
+
     lines.append("")
     lines.append("Caveats")
     lines.extend(f"  - {c}" for c in first.caveats)
     return "\n".join(lines)
+
+
+def _levered_comparison(results, market, primary: str, first) -> list[str]:
+    """The benchmark held at the strategy's own beta.
+
+    A strategy running beta 1.2 should not be measured against beta 1.0. The
+    honest question is whether it beat the same market exposure bought
+    directly, which anyone can do and which costs one trade a year.
+    """
+    lines: list[str] = []
+    betas = [r.beta for r in results if not pd.isna(r.beta)]
+    if not betas:
+        return lines
+    lines.append("")
+    lines.append(f"{primary} held at each model's own beta, for comparison")
+    for r in results:
+        if pd.isna(r.beta):
+            continue
+        curve = attribution.levered(market, r.beta)
+        stats = metrics.performance(curve, float(curve.iloc[0]))
+        lines.append(
+            f"  {primary} x{r.beta:<5.2f} {stats.cagr:>7.1%} {stats.volatility:>8.1%} "
+            f"{stats.sharpe:>8.2f} {stats.max_drawdown:>8.1%}   (matches {r.name})"
+        )
+    lines.append("  Borrowing costs are not charged here, which favours this comparison.")
+    return lines

@@ -332,6 +332,87 @@ def test_the_book_exceeds_the_holding_count_only_while_turnover_binds(tmp_path):
         assert held.min().min() >= floor - 1e-9, "a sub-threshold remnant was kept"
 
 
+def store_with_benchmark(tmp_path, ticker: str = "SPY", *, beta: float = 1.0) -> Store:
+    """`build_store` plus a benchmark series, so the report can attribute.
+
+    The benchmark is priced off the cross-sectional mean of the universe, which
+    is what an index of those names would roughly do, then tilted by `beta` so
+    a test can plant a known market exposure and check it comes back.
+    """
+    store = build_store(tmp_path)
+    prices = store.read(schema.PRICES)
+    wide = prices.pivot(index="date", columns="ticker", values="close_adj")
+    market = wide.mean(axis=1)
+    scaled = (1.0 + market.pct_change().fillna(0.0) / beta).cumprod() * 100.0
+
+    extra = pd.DataFrame(
+        {
+            "ticker": ticker,
+            "date": scaled.index,
+            "close": scaled.to_numpy(),
+            "close_adj": scaled.to_numpy(),
+            "open": scaled.to_numpy(),
+            "high": scaled.to_numpy(),
+            "low": scaled.to_numpy(),
+            "volume": 50_000_000.0,
+            "source": "test",
+        }
+    )
+    store.write(schema.PRICES, pd.concat([prices, extra], ignore_index=True))
+    return store
+
+
+def test_the_report_attributes_performance_to_market_exposure(tmp_path):
+    """The side-by-side table cannot distinguish a good stock picker from a
+    book that simply held more market. This block is the only thing in the
+    report that can, so its absence would be silent."""
+    config = fast_config()
+    outcome = pipeline.run(
+        store_with_benchmark(tmp_path), config, start="2015-01-01", end="2024-12-31"
+    )
+    assert outcome["benchmarks"], "the benchmark did not reach the report"
+
+    text = pipeline.report(outcome, config)
+    assert "Market attribution against SPY" in text
+    assert "held at each model's own beta" in text
+
+    # The beta must be measured over the traded window. Regressing across the
+    # whole panel -- the years of cash before the first rebalance included --
+    # drags this fixture's estimate from 0.67 to 0.54, and the threshold below
+    # separates the two.
+    #
+    # Verified by mutation, and the result is worth recording: unrestricting
+    # *either* side alone leaves this green, because `attribution.attribute`
+    # intersects the two indices and one restricted side is enough to define
+    # the window. It goes red only when both the strategy curve and
+    # `benchmark_curves` are unrestricted together. So the guard that actually
+    # holds is the intersection, not either reindex, and the two reindexes are
+    # belt and braces rather than the load-bearing part.
+    block = text[text.index("Market attribution") :]
+    line = next(ln for ln in block.splitlines() if ln.strip().startswith("ridge "))
+    beta = float(line.split()[1])
+    assert beta > 0.62, f"beta {beta:.3f} looks diluted by the pre-trading cash period"
+
+
+def test_attribution_appears_after_the_table_it_qualifies(tmp_path):
+    config = fast_config()
+    outcome = pipeline.run(
+        store_with_benchmark(tmp_path), config, start="2015-01-01", end="2024-12-31"
+    )
+    text = pipeline.report(outcome, config)
+    assert text.index("Out-of-sample performance") < text.index("Market attribution")
+    assert text.index("Market attribution") < text.index("Caveats")
+
+
+def test_a_benchmark_that_is_not_mirrored_leaves_the_report_unattributed(tmp_path):
+    """No comparison is better than one drawn against something else."""
+    config = fast_config()
+    outcome = pipeline.run(build_store(tmp_path), config, start="2015-01-01", end="2024-12-31")
+    text = pipeline.report(outcome, config)
+    assert "Market attribution" not in text
+    assert "No benchmark prices are mirrored" in text
+
+
 def test_report_states_coverage_before_performance(tmp_path):
     """The caveat qualifies the number, so it has to arrive first. A reader who
     stops after the headline should have seen it."""
