@@ -11,18 +11,24 @@ rebalancing, 30-50 holdings, long only. The goal is automated trading with real
 capital, with the full loop automated (data ingest, factor computation, model
 retraining, order placement, reconciliation, monitoring).
 
-**Current status: built, tested, and shown not to work.** The full pipeline
-runs on real data. The strategy earns slightly more than SPY while running 1.5
-times its volatility and twice its drawdown -- Sharpe 0.81 against 1.06 -- and
-none of the twenty factors behind it survives a multiple-testing correction or
-a split-sample test. No capital is at risk and none should be.
+**Current status: archived, September 2026.** The full pipeline runs on real
+data and the strategy has no edge. Section 10 of the research log settles it:
+regressed on SPY over its traded window the strategy shows beta 1.22 and alpha
+of -0.6% a year at t = -0.09, and SPY held at that same 1.22 beats it on
+return, volatility, Sharpe and drawdown at once. The returns it produced were
+the market exposure it carried. No capital was ever at risk.
 
 **Read `docs/RESEARCH_LOG.md` before proposing an experiment.** It records what
-has been tested and what it showed, including the negative results. Three
+has been tested and what it showed, including the negative results. Four
 directions are closed and re-measuring any of them wastes a session: the
 original seventeen-factor library; SEC Form 4 insider transactions, built and
-measured over 3.4M transactions; and the horizon axis, empty at three, six and
-twelve months. The model is closed too -- see the noise floor below.
+measured over 3.4M transactions; the horizon axis, empty at three, six and
+twelve months; and portfolio construction, which section 10 closes by showing
+there is no alpha for any construction to act on. The model is closed too --
+see the noise floor below.
+
+If work resumes here, the likely reason is that the infrastructure is wanted
+for something else. It is worth reusing; the strategy is not.
 
 The infrastructure being sound and the strategy being worthless are separate
 conclusions. Keep them separate.
